@@ -69,7 +69,7 @@ static const Kind kinds[NKINDS] = {
     [K_ARTS3C] = {"arts3c", 2, 1, false, false, 3, {ARTS_ROW(0), ARTS_ROW(1), ARTS_ROW(2)}},
     // (the party list in 2x1: measured x 16..218, y 105..246 for the hunter and two Palicoes, rows 45 apart. Sized for
     // those three rows: a fourth (an online party) stays on the top screen)
-    [K_PALICO2] = {"palico2", 2, 1, false, false, 1, {{103.0f, 6.0f, 98.0f, 228.0f, 254.0f}}},
+    [K_PALICO2] = {"palico2", 2, 1, false, false, 2, {{103.0f, 6.0f, 98.0f, 228.0f, 254.0f}, {103.0f, 229.0f, 98.0f, 300.0f, 254.0f}}},
     // (the clock, bars and gauges in two rows: status_layout. Measured in quests: the pieces span x 10..766, y 11..103;
     // down to 104 only, the party list's hunter row starting at about 105. The bars start at x 102 and gain 6.4 units a
     // point: health 100 ends (with its end piece) at 766, a maxed (150) stamina bar at 1086 (1620 of 1920 pixels on the
@@ -232,6 +232,18 @@ int bottom_hud_group(float z, float x, float y) {
         for (int i = 0; i < k->nsrc; i++) {
             const Source *g = &k->src[i];
             if (z > g->z - 0.5f && z < g->z + 0.5f && x >= g->x0 && x <= g->x1 && y >= g->y0 && y <= g->y1) return p * 3 + i;
+        }
+    }
+    // (measuring: a piece under the status area that no panel takes, once per place: the status effects' icons)
+    if (custom_layout && z > 99.5f && z < 106.5f && x >= 200.0f && x <= 900.0f && y >= 60.0f && y <= 300.0f) {
+        static struct { int x, y, z; } seen[64];
+        static int nseen;
+        int xi = (int)x / 4, yi = (int)y / 4, zi = (int)z;
+        bool known = false;
+        for (int i = 0; i < nseen && !known; i++) known = seen[i].x == xi && seen[i].y == yi && seen[i].z == zi;
+        if (!known && nseen < 64) {
+            seen[nseen++] = (typeof(seen[0])){xi, yi, zi};
+            LOG("[bottom-hud] untaken piece at %.1f,%.1f layer %.1f\n", x, y, z);
         }
     }
     return -1;
@@ -688,7 +700,8 @@ static void status_spacing(const BottomDraw *d, float k, float *vy, float *ky) {
 // Sets the piece's viewport (vx, vy, scale k, height scale ky) and the part of the picture it may draw in (box).
 // Where a status piece goes, by its outline: 0 the clock (or unknown), 1 the bars, 2 the sharpness gauge (its middle
 // above y 64), 3 a weapon's gauge under it on the main screen (the hunting horn's notes, y 64..96; phials, shells).
-static int status_class(const float *o) {
+static int status_class(const BottomDraw *d) {
+    const float *o = d->outline;
     if (!(o[2] > o[0]) || o[0] < 75.0f) return 0;
     float cy = (o[1] + o[3]) * 0.5f;
     return cy < 37.0f ? 1 : cy < 64.0f ? 2 : 3;
@@ -710,7 +723,7 @@ static void status_layout(const BottomDraw *d, int p, float s, float ox, float o
     float bl = X0 + padx;
     float kb = (X1 - padx - bl) / (1086.0f - 78.0f), kby = BAR_TALL * kb, btop = Y0 + pady, bh = (32.0f + GAUGE_GAP) * kby;
     const float *o = d->outline;
-    int cls = status_class(o);
+    int cls = status_class(d);
     bool clock = cls == 0, bars = cls == 1;
     if (bars) {
         *k = kb, *ky = kby, *vx = bl - 78.0f * kb, *vy = btop - 10.0f * kby;
@@ -783,6 +796,15 @@ static void replay(VkCommandBuffer cb, const BottomDraw *d) {
     float k = sw / (g->x1 - g->x0) < sh / (g->y1 - g->y0) ? sw / (g->x1 - g->x0) : sh / (g->y1 - g->y0);
     float w = (g->x1 - g->x0) * k, h = (g->y1 - g->y0) * k;
     float left = ox + r[0] * s + (sw - w) * 0.5f, top = oy + r[1] * s + (sh - h) * 0.5f;
+    if (placed[p].kind == K_PALICO2 && sub == 1) {
+        // (the party's status icons (burn, poison: on the main screen right of each name, x 239..262): drawn as the names
+        // are, the panel part reaching on to the panel's right edge)
+        g = &kinds[K_PALICO2].src[0];
+        k = sw / (g->x1 - g->x0) < sh / (g->y1 - g->y0) ? sw / (g->x1 - g->x0) : sh / (g->y1 - g->y0);
+        w = (g->x1 - g->x0) * k, h = (g->y1 - g->y0) * k;
+        left = ox + r[0] * s + (sw - w) * 0.5f, top = oy + r[1] * s + (sh - h) * 0.5f;
+        w = ox + r[2] * s - 2.0f * s - left;
+    }
     float vx = left - g->x0 * k, vy = top - g->y0 * k, ky = k;
     if (placed[p].kind == K_STATUS2) {
         float box[4];
@@ -896,7 +918,8 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
     {  // (the panels this pass draws, each once a frame: emptied before its pieces; the rest keep what they showed)
         int cnt[MAX_PLACED] = {0};
         for (int i = 0; i < n; i++)
-            if (draws[i].group / 3 < MAX_PLACED) cnt[draws[i].group / 3]++;
+            if (draws[i].group / 3 < MAX_PLACED && !(placed[draws[i].group / 3].kind == K_PALICO2 && draws[i].group % 3))
+                cnt[draws[i].group / 3]++;
         // (the party list: the game leaves the Palicoes' rows out for a moment (an area change) and keeps the hunter's.
         // Fewer pieces than it had: the panel keeps its last picture, for up to 3 s; still fewer after that (a Palico
         // gone), the shorter list)
@@ -909,7 +932,7 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
                 // weapon), the panel without it)
                 static uint64_t weapon_frame[MAX_PLACED];
                 bool weapon = false;
-                for (int i = 0; i < n && !weapon; i++) weapon = draws[i].group / 3 == p && status_class(draws[i].outline) == 3;
+                for (int i = 0; i < n && !weapon; i++) weapon = draws[i].group / 3 == p && status_class(&draws[i]) == 3;
                 if (weapon) weapon_frame[p] = g_present_count;
                 else if (weapon_frame[p] && g_present_count <= weapon_frame[p] + 120) held[p] = true;
                 continue;
@@ -937,7 +960,7 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
         for (int i = 0; i < n; i++) {
             if (draws[i].group / 3 >= nplaced || placed[draws[i].group / 3].kind != K_STATUS2 || held[draws[i].group / 3]) continue;
             any = true;
-            int c = status_class(draws[i].outline);
+            int c = status_class(&draws[i]);
             if (c < 2) continue;
             const float *o = draws[i].outline;
             float *t = b[c - 2];
