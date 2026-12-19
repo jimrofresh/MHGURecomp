@@ -4,6 +4,7 @@
 #include "../../config.h"
 #ifdef MHGU_DUAL_SCREEN
 #include <dirent.h>
+#include <unistd.h>
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -29,8 +30,11 @@ static int nwallpapers;
 
 // One BMP of wallpapers/ into w x h, scaled to cover and cropped at its centre. NULL: no such file.
 static uint32_t *load_wallpaper(const char *file, uint32_t w, uint32_t h) {
-    char path[320];
-    snprintf(path, sizeof path, "wallpapers/%s", file);
+    // (an absolute path: on Android SDL opens a relative one from the APK's assets, not the files folder, the working
+    // directory, so no wallpaper ever loaded there)
+    char path[320], cwd[256];
+    if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+    snprintf(path, sizeof path, "%s%swallpapers/%s", cwd, cwd[0] ? "/" : "", file);
     SDL_Surface *bmp = SDL_LoadBMP(path);
     SDL_Surface *img = bmp ? SDL_ConvertSurface(bmp, SDL_PIXELFORMAT_RGBA32) : NULL;
     if (bmp) SDL_DestroySurface(bmp);
