@@ -11,6 +11,7 @@
 // (second_display_game_window: device.c moves the game's swapchain there at its next frame, and back), and the bottom
 // screen goes on a SurfaceView over SDL's in the activity. Java also tells SDL the game's window has the
 // Presentation's size and passes its touches on to SDL, so the game, its menus and its touches follow the picture.
+#include <dlfcn.h>
 #include "../../config.h"
 #if defined(MHGU_DUAL_SCREEN) && defined(__ANDROID__)
 #include <android/native_window.h>
@@ -46,12 +47,69 @@ static _Atomic(void *) game_in_use;
 bool second_display_event(const union SDL_Event *e) { (void)e; return false; }
 bool second_display_window_open(void) { return false; }
 
-// frame onto the surface (win_lock held). Its buffers are pic_w x pic_h RGBA_8888, the bytes as frame holds them.
+// MHGU_BOTTOM_PREROTATE=90|270 (env.txt): the picture goes into the buffers turned, and the buffers are marked turned
+// back (ANativeWindow_setBuffersTransform), so the display hardware needn't rotate the layer itself. The AYN Thor's
+// bottom panel is 1080x1240 mounted sideways: rotated by the hardware, the layer showed a faint vertical seam down the
+// middle (where the hardware splits it in two), on the status panel's bars (2026-12-18). 0 or unset: as before.
+static int prerotate = -1;
+static bool prerotate_was;  // (a transform was set on the surface)
+static int prerotate_mode(void) {
+    if (prerotate < 0) {
+        const char *e = getenv("MHGU_BOTTOM_PREROTATE");
+        prerotate = e && atoi(e) == 90 ? 90 : e && atoi(e) == 270 ? 270 : 0;
+        if (prerotate) SD_LOG("pre-rotating the bottom picture by %d\n", prerotate);
+    }
+    return prerotate;
+}
+// (in libnativewindow, which the build doesn't link: looked up once)
+static int32_t set_transform(ANativeWindow *w, int32_t t) {
+    static int32_t (*fn)(ANativeWindow *, int32_t);
+    static bool looked;
+    if (!looked) {
+        looked = true;
+        void *lib = dlopen("libnativewindow.so", RTLD_NOW);
+        if (lib) fn = (int32_t (*)(ANativeWindow *, int32_t))dlsym(lib, "ANativeWindow_setBuffersTransform");
+        if (!fn) SD_LOG("no ANativeWindow_setBuffersTransform: the bottom picture is not pre-rotated\n");
+    }
+    return fn ? fn(w, t) : -1;
+}
+static void set_geometry(void) {
+    int r = prerotate_mode();
+    if (!r) {
+        ANativeWindow_setBuffersGeometry(win, (int32_t)pic_w, (int32_t)pic_h, WINDOW_FORMAT_RGBA_8888);
+        if (prerotate_was) set_transform(win, 0);
+        return;
+    }
+    if (set_transform(win, r == 90 ? ANATIVEWINDOW_TRANSFORM_ROTATE_90 : ANATIVEWINDOW_TRANSFORM_ROTATE_270) != 0) {
+        prerotate = 0;  // (not supported here: as before)
+        ANativeWindow_setBuffersGeometry(win, (int32_t)pic_w, (int32_t)pic_h, WINDOW_FORMAT_RGBA_8888);
+        return;
+    }
+    prerotate_was = true;
+    ANativeWindow_setBuffersGeometry(win, (int32_t)pic_h, (int32_t)pic_w, WINDOW_FORMAT_RGBA_8888);
+}
+
+// frame onto the surface (win_lock held). Its buffers are pic_w x pic_h RGBA_8888, the bytes as frame holds them (or
+// pic_h x pic_w, the picture turned: prerotate_mode).
 static void post(void) {
     ANativeWindow_Buffer b;
     if (ANativeWindow_lock(win, &b, NULL) != 0) return;
-    uint32_t w = (uint32_t)b.width < pic_w ? (uint32_t)b.width : pic_w, h = (uint32_t)b.height < pic_h ? (uint32_t)b.height : pic_h;
-    for (uint32_t v = 0; v < h; v++) memcpy((uint32_t *)b.bits + (size_t)v * (uint32_t)b.stride, frame + (size_t)v * pic_w, (size_t)w * 4);
+    int r = prerotate_mode();
+    uint32_t *dst = (uint32_t *)b.bits, st = (uint32_t)b.stride;
+    if (r && (uint32_t)b.width == pic_h && (uint32_t)b.height == pic_w) {
+        // (shown turned by r clockwise, the buffer must hold the picture turned the other way: picture pixel u, v at
+        // buffer x, y = v, w-1-u for 90, h-1-v, u for 270)
+        for (uint32_t v = 0; v < pic_h; v++) {
+            const uint32_t *row = frame + (size_t)v * pic_w;
+            if (r == 90)
+                for (uint32_t u = 0; u < pic_w; u++) dst[(size_t)(pic_w - 1 - u) * st + v] = row[u];
+            else
+                for (uint32_t u = 0; u < pic_w; u++) dst[(size_t)u * st + (pic_h - 1 - v)] = row[u];
+        }
+    } else {
+        uint32_t w = (uint32_t)b.width < pic_w ? (uint32_t)b.width : pic_w, h = (uint32_t)b.height < pic_h ? (uint32_t)b.height : pic_h;
+        for (uint32_t v = 0; v < h; v++) memcpy(dst + (size_t)v * st, frame + (size_t)v * pic_w, (size_t)w * 4);
+    }
     ANativeWindow_unlockAndPost(win);
 }
 
@@ -77,7 +135,7 @@ static void *panel_thread(void *arg) {
         if (!frame) continue;
         bool drawn = second_display_compose(frame, pic_w, pic_h, &st);
         pthread_mutex_lock(&win_lock);
-        if (win && (win_fresh || resized)) ANativeWindow_setBuffersGeometry(win, (int32_t)pic_w, (int32_t)pic_h, WINDOW_FORMAT_RGBA_8888);
+        if (win && (win_fresh || resized)) set_geometry();
         if (win && (drawn || win_fresh || resized)) post(), win_fresh = false, resized = false;
         pthread_mutex_unlock(&win_lock);
     }

@@ -3066,6 +3066,39 @@ typedef struct {
 #ifdef MHGU_DUAL_SCREEN
 // A bottom piece's outline on the 1280x720 canvas: its vertices (attribute 0, the position: 2 or more 32-bit floats)
 // through its model matrix, the first 64 at most. All zero when the position isn't a float pair or more.
+// The status panel's bars have an end piece on the right only (their start hides under the clock's frame on the main
+// screen): a copy of it, mirrored, closes their left end on the bottom screen (the player's idea, 2026-12-18). Its
+// vertices copied with x mirrored in the piece's own space, so that on the canvas it ends at the bars' start (x 102).
+static void bottom_mirror_cap(const PipeKey *k, const BottomDraw *bd, uint32_t from, uint32_t to) {
+    const float *o = bd->outline, *m = ui_bottom_m;
+    float w = o[2] - o[0], h = o[3] - o[1];
+    if (!bottom_hud_is_status(bd->group) || w < 16.0f || w > 32.0f || h < 12.0f || h > 20.0f || o[0] < 300.0f) return;
+    static bool told;
+    if (k->cull || fabsf(m[4]) > 1e-4f || fabsf(m[0]) < 1e-4f) {
+        if (!told) told = true, LOG("[bottom-hud] bar end piece not mirrored (cull %d, matrix %.3f %.3f)\n", k->cull, m[0], m[4]);
+        return;
+    }
+    uint32_t b = k->attr_bind[0];
+    Range v = b < 16 ? st.vbuf[b] : (Range){0, 0};
+    uint64_t stride = k->stride[b], size = (uint64_t)to * stride;
+    if (!v.addr || !stride || to <= from || to > 256 || !(bd->vb_mask >> b & 1) || size > v.size) return;
+    if (!guest_range_ok(v.addr, size)) return;
+    uint8_t *tmp = malloc(size);
+    if (!tmp) return;
+    memcpy(tmp, G2H((uint32_t)v.addr), size);
+    float c = (102.0f + o[0] - 2.0f * m[12]) / m[0];  // (x on the canvas to 102 + x0 - x: x0 to 102, x1 to 102 - w)
+    for (uint32_t i = from; i < to; i++) {
+        float *p = (float *)(tmp + k->attr_off[0] + (uint64_t)i * stride);
+        p[0] = c - p[0];
+    }
+    VkSpan sp = vk_transient_copy(tmp, size, 256);
+    free(tmp);
+    BottomDraw d2 = *bd;
+    d2.vb[b] = sp.buf, d2.vo[b] = sp.off;
+    d2.outline[0] = 102.0f - w, d2.outline[2] = 102.0f;
+    bottom_hud_record(&d2);
+}
+
 static void bottom_piece_outline(const PipeKey *k, uint32_t from, uint32_t to, float out[4]) {
     out[0] = out[1] = out[2] = out[3] = 0;
     uint32_t f = k->attr_fmt[0];
@@ -4885,6 +4918,15 @@ static void draw(CmdRec *r, bool indexed) {
     }
     if (mf_tex) models_fxaa_note();
 #ifdef MHGU_DUAL_SCREEN
+    float bottom_outline[4] = {0};
+    if (ui_bottom >= 0 && !k.stencil_test) {
+        bottom_piece_outline(&k, first, use_index ? max_index : first + count, bottom_outline);
+        if (bottom_outline[2] <= bottom_outline[0] || bottom_outline[3] <= bottom_outline[1]) {
+            if (!bottom_hud_unknown(ui_bottom, ui_bottom_m[14], ui_bottom_m[12], ui_bottom_m[13],
+                                    (k.attr_mask & 1) ? (int)k.attr_fmt[0] : -1, use_index ? icount : count))
+                ui_bottom = -1;
+        } else if (!bottom_hud_accepts(ui_bottom, bottom_outline)) ui_bottom = -1;  // (an effect over the screen: drawn here)
+    }
     if (ui_bottom >= 0 && !k.stencil_test) {
         BottomDraw bd = {.group = ui_bottom, .pipe = pp->pipe, .layout = pr->layout, .sets = {sets[0], sets[1]},
                          .indexed = use_index, .ib = ib.buf, .io = ib.off, .it = itype_vk, .count = use_index ? icount : count,
@@ -4897,8 +4939,9 @@ static void draw(CmdRec *r, bool indexed) {
         bd.clip[0] = (float)st.scissor[0][0] * 1280.0f / pw, bd.clip[1] = (float)st.scissor[0][1] * 720.0f / ph;
         bd.clip[2] = (float)(st.scissor[0][0] + st.scissor[0][2]) * 1280.0f / pw;
         bd.clip[3] = (float)(st.scissor[0][1] + st.scissor[0][3]) * 720.0f / ph;
-        bottom_piece_outline(&k, first, use_index ? max_index : first + count, bd.outline);
+        memcpy(bd.outline, bottom_outline, sizeof bd.outline);
         bottom_hud_record(&bd);
+        bottom_mirror_cap(&k, &bd, first, use_index ? max_index : first + count);
         ui_bottom = -1;
         return;  // (on the bottom panel only, as MHXX's top screen has none of these)
     }

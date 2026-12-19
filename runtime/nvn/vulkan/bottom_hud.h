@@ -36,6 +36,13 @@ typedef struct {
                     // the game keeps out of sight (the zoomed minimap) stay out on the panel too
 } BottomDraw;
 void bottom_hud_record(const BottomDraw *d);
+// Is a piece of this outline (on the canvas, x0 y0 x1 y1; all 0 unknown) one of the group's, not an effect drawn over
+// the screen whose place happens to fall in it? False: it is drawn on the top screen as the game drew it.
+bool bottom_hud_accepts(int group, const float outline[4]);
+// A piece whose outline is not known (its vertices in a format not read): logged once per place, kind and format; taken by
+// its place unless MHGU_BOTTOM_UNKNOWN=0 (then drawn on the top screen).
+bool bottom_hud_is_status(int group);  // (a piece of the status panel: bottom_mirror_cap)
+bool bottom_hud_unknown(int group, float z, float x, float y, int fmt, uint32_t count);
 // At the end of a pass while the bottom screen is off: the pass' recorded draws dropped (their buffers and descriptor
 // sets are that submission's own and must never be replayed in a later one).
 void bottom_hud_discard(void);

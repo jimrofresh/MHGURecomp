@@ -2624,6 +2624,10 @@ const BottomLayout bottom_layouts[] = {
     {"Status, item bar, target, map", "status@0,0 itembar@0,1 target@0,2 map@2,1"},
     {"Status, Hunter Arts in a row, item bar, target", "status@0,0 arts3h@0,1 itembar@0,2 target@2,2"},
     {"MHXX default: Hunter Arts, D-pad, target", "arts3v@0,0 dpad@2,0 target@2,2"},
+    // (the custom panels, 4 rows for the AYN Thor's bottom screen: a panel in row 3 stays off a screen with MHXX's 3, its
+    // pieces on the top one. The stock layouts above are untouched by them: bottom_hud.c CUSTOM)
+    {"Custom 4 rows: status, Palico + item, map + Hunter Arts, target", "status2@0,0 palico2@0,1 itembar2@2,1 map2@0,2 arts3c@2,2 target2@2,3"},
+    {"Custom 4 rows: status, Palico + Hunter Arts, map + item, target", "status2@0,0 palico2@0,1 arts3c@2,1 map2@0,2 itembar2@2,2 target2@2,3"},
 };
 // The BMPs in wallpapers/ in the app's files (second_display_android.c loads the chosen one from there), sorted by name;
 // looked up once a second (the rows are rebuilt every frame).

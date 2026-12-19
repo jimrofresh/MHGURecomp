@@ -33,7 +33,11 @@ extern volatile int g_hudtrace_active;  // (exec.c)
 // ---- the MHXX bottom screen: its 320x240 picture, its panel grid centred on the panel at the largest fit (screen_fit:
 // its shape kept; the background, colour or wallpaper, fills the rest), with MHXX's panel base: a grid of 4 x 3
 // cells under the top bar (cell edges measured on MHXX's quest screen, test/mhxx-reference, Azahar 2126.2). [Dual Screen] Panels places panels on it, as MHXX's Panel Customize does.
-static const int16_t cell_x[5] = {2, 81, 161, 240, 319}, cell_y[4] = {26, 97, 168, 237};
+// A panel taller than MHXX's grid gets more rows of the same height below its three (grid_rows): as many as fit while the
+// panels stay at least ROWS_MIN_SCALE of the size they have with three. The AYN Thor's bottom screen (1240x1080 upright)
+// gets 4, the panels 2% smaller; a portrait one (1080x1240) 5 at full size; 4:3 and wider screens keep MHXX's 3.
+#define MAX_ROWS 6
+static const int16_t cell_x[5] = {2, 81, 161, 240, 319}, cell_y[MAX_ROWS + 1] = {26, 97, 168, 237, 308, 379, 450};
 
 // A part of the game's 1280x720 HUD canvas: its pieces, by layer and place (hudtrace in a quest, 2026-11-20).
 typedef struct { float z, x0, y0, x1, y1; } Source;
@@ -41,7 +45,12 @@ typedef struct { float z, x0, y0, x1, y1; } Source;
 // The panels: name, size in cells, MHXX's dark (Hunter Arts) or light frame, and the canvas parts drawn in them. With
 // three parts the panel is split in three, down (arts3v) or across (arts3h).
 typedef struct { const char *name; uint8_t cols, rows; bool dark, across; uint8_t nsrc; Source src[3]; } Kind;
-enum { K_ARTS3V, K_ARTS3H, K_MAP, K_ITEMBAR, K_STATUS, K_PALICO, K_TARGET, K_DPAD, NKINDS };
+// The custom panels (K_ARTS3C on): the AYN Thor layout made for this build (2026-12-18). Only a layout with one of them
+// gets the extra rows, the panels kept through area changes, the Hunter Arts boxes following the arts equipped and the
+// other changes of this build; the stock panels, and a layout of only those, work as upstream's.
+enum { K_ARTS3V, K_ARTS3H, K_MAP, K_ITEMBAR, K_STATUS, K_PALICO, K_TARGET, K_DPAD,
+       K_ARTS3C, K_PALICO2, K_STATUS2, K_MAP2, K_ITEMBAR2, K_TARGET2, NKINDS };
+#define CUSTOM(k) ((k) >= K_ARTS3C)
 static const Kind kinds[NKINDS] = {
     [K_ARTS3V] = {"arts3v", 2, 3, true, false, 3, {ARTS_ROW(0), ARTS_ROW(1), ARTS_ROW(2)}},
     [K_ARTS3H] = {"arts3h", 4, 1, true, true, 3, {ARTS_ROW(0), ARTS_ROW(1), ARTS_ROW(2)}},
@@ -53,7 +62,36 @@ static const Kind kinds[NKINDS] = {
     [K_PALICO] = {"palico", 4, 1, false, false, 1, {{103.0f, 0.0f, 95.0f, 760.0f, 200.0f}}},
     [K_TARGET] = {"target", 2, 1, false, false, 1, {{100.0f, 1150.0f, 20.0f, 1260.0f, 100.0f}}},
     [K_DPAD] = {"dpad", 2, 2, false, false, 0, {{0}}},
+    // ---- custom
+    // (compact: the three Hunter Arts stacked in 2x1 in one light frame, each as the game lays it out, its button left of
+    // its gauge)
+    [K_ARTS3C] = {"arts3c", 2, 1, false, false, 3, {ARTS_ROW(0), ARTS_ROW(1), ARTS_ROW(2)}},
+    // (the party list in 2x1: measured x 16..218, y 105..246 for the hunter and two Palicoes, rows 45 apart. Sized for
+    // those three rows: a fourth (an online party) stays on the top screen)
+    [K_PALICO2] = {"palico2", 2, 1, false, false, 1, {{103.0f, 6.0f, 98.0f, 228.0f, 254.0f}}},
+    // (the clock, bars and gauges in two rows: status_layout. Measured in quests: the pieces span x 10..766, y 11..103;
+    // down to 104 only, the party list's hunter row starting at about 105. The bars start at x 102 and gain 6.4 units a
+    // point: health 100 ends (with its end piece) at 766, a maxed (150) stamina bar at 1086 (1620 of 1920 pixels on the
+    // main screen). To 1090: a maxed bar reaches the panel's end)
+    [K_STATUS2] = {"status2", 4, 1, false, false, 1, {{103.0f, 0.0f, 0.0f, 1090.0f, 104.0f}}},
+    // (with a margin round the map, MAP_MARGIN)
+    [K_MAP2] = {"map2", 2, 2, false, false, 1, {{105.0f, 900.0f, 60.0f, 1280.0f, 360.0f}}},
+    // (measured: the pieces span x 993..1241, y 577..705; centred on them)
+    [K_ITEMBAR2] = {"itembar2", 2, 1, false, false, 1, {{103.0f, 980.0f, 565.0f, 1254.0f, 717.0f}}},
+    // (measured: the pieces span x 1174..1226, y 16..98; centred on them, with a margin)
+    [K_TARGET2] = {"target2", 2, 1, false, false, 1, {{100.0f, 1150.0f, 8.0f, 1250.0f, 106.0f}}},
 };
+// The stock panel a custom one works as (touch, the minimap's outline).
+static int base_kind(int k) {
+    switch (k) {
+    case K_PALICO2: return K_PALICO;
+    case K_STATUS2: return K_STATUS;
+    case K_MAP2: return K_MAP;
+    case K_ITEMBAR2: return K_ITEMBAR;
+    case K_TARGET2: return K_TARGET;
+    default: return k;
+    }
+}
 
 // The panels placed, from [Dual Screen] Panels ("name@column,row ..."), read once at the first HUD piece. A panel
 // that overlaps one placed before it replaces it, as on MHXX.
@@ -69,8 +107,12 @@ static bool overlaps(const Placed *a, const Placed *b) {
     return a->col < b->col + kb->cols && b->col < a->col + ka->cols && a->row < b->row + kb->rows && b->row < a->row + ka->rows;
 }
 
+static uint64_t panel_frame[MAX_PLACED];  // (the frame each placed panel was last redrawn in: bottom_hud_flush)
+static bool panels_new;  // (placed again: the picture starts over)
+static bool custom_layout;  // (a custom panel placed: CUSTOM)
 static void place_panels(const char *list) {
     nplaced = 0;
+    panels_new = true;
     snprintf(placed_from, sizeof placed_from, "%s", g_config.bottom_panels);
     char buf[256];
     snprintf(buf, sizeof buf, "%s", list);
@@ -80,37 +122,65 @@ static void place_panels(const char *list) {
         if (sscanf(tok, "%15[a-z0-9]@%d,%d", name, &col, &row) != 3) { LOG("[bottom-hud] panel '%s': not name@column,row\n", tok); continue; }
         for (k = 0; k < NKINDS && strcmp(name, kinds[k].name); k++) {}
         if (k == NKINDS) { LOG("[bottom-hud] panel '%s': no such panel\n", name); continue; }
-        if (col < 0 || row < 0 || col + kinds[k].cols > 4 || row + kinds[k].rows > 3) { LOG("[bottom-hud] panel '%s' does not fit at %d,%d\n", name, col, row); continue; }
+        if (col < 0 || row < 0 || col + kinds[k].cols > 4 || row + kinds[k].rows > MAX_ROWS) { LOG("[bottom-hud] panel '%s' does not fit at %d,%d\n", name, col, row); continue; }
         Placed p = {(uint8_t)k, (uint8_t)col, (uint8_t)row};
         int kept = 0;
         for (int i = 0; i < nplaced; i++) if (!overlaps(&placed[i], &p)) placed[kept++] = placed[i];
         nplaced = kept;
         if (nplaced < MAX_PLACED) placed[nplaced++] = p;
     }
-    LOG("[bottom-hud] %d panels from \"%s\"\n", nplaced, list);
+    custom_layout = false;
+    for (int i = 0; i < nplaced; i++) custom_layout |= CUSTOM(placed[i].kind);
+    LOG("[bottom-hud] %d panels from \"%s\"%s\n", nplaced, list, custom_layout ? " (custom)" : "");
 }
 
-// A placed panel's part (sub 0..2), in 3DS bottom screen pixels.
-static void part_rect(int p, int sub, float r[4]) {
+// The Hunter Arts the game draws, per placed panel: bit i for art row i (1, 2 or 3 equipped). Set by the render thread
+// from each pass that drew art pieces (bottom_hud_flush), read by the touch thread; all three until the first is seen.
+static _Atomic uint8_t art_mask[MAX_PLACED] = {7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7};
+static int art_count(int p) {
+    if (kinds[placed[p].kind].nsrc != 3) return 1;
+    if (!CUSTOM(placed[p].kind)) return 3;  // (a stock arts panel: its three boxes always)
+    int m = atomic_load(&art_mask[p]);
+    return (m & 1) + (m >> 1 & 1) + (m >> 2 & 1);
+}
+// Art row sub's place among the equipped ones (0 for one not drawn), and the art row at place i.
+static int art_place(int p, int sub) {
+    if (!CUSTOM(placed[p].kind)) return sub;
+    int m = atomic_load(&art_mask[p]), i = 0;
+    for (int b = 0; b < sub; b++) i += m >> b & 1;
+    return i;
+}
+static int art_row(int p, int i) {
+    if (!CUSTOM(placed[p].kind)) return i;
+    int m = atomic_load(&art_mask[p]);
+    for (int b = 0; b < 3; b++)
+        if (m >> b & 1 && i-- == 0) return b;
+    return 0;
+}
+
+// Place i of n of a placed panel (its parts split evenly: the Hunter Arts equipped), in 3DS bottom screen pixels.
+static void place_rect(int p, int i, int n, float r[4]) {
     const Kind *k = &kinds[placed[p].kind];
     float x0 = cell_x[placed[p].col], x1 = cell_x[placed[p].col + k->cols], y0 = cell_y[placed[p].row], y1 = cell_y[placed[p].row + k->rows];
     if (k->nsrc == 3 && k->across) {
-        float w = (x1 - x0) / 3.0f;
-        x0 += w * (float)sub, x1 = x0 + w;
+        float w = (x1 - x0) / (float)n;
+        x0 += w * (float)i, x1 = x0 + w;
     } else if (k->nsrc == 3) {
-        float h = (y1 - y0) / 3.0f;
-        y0 += h * (float)sub, y1 = y0 + h;
+        float h = (y1 - y0) / (float)n;
+        y0 += h * (float)i, y1 = y0 + h;
     }
     r[0] = x0, r[1] = y0, r[2] = x1, r[3] = y1;
 }
+// A placed panel's part (sub 0..2: an art row), in 3DS bottom screen pixels: its place among the arts equipped.
+static void part_rect(int p, int sub, float r[4]) { place_rect(p, art_place(p, sub), art_count(p), r); }
 
 // The framed boxes of a placed panel: one per part, as MHXX frames each Hunter Art on its own, else the whole panel.
 // Box i of the count returned, in 3DS bottom screen pixels.
-static int panel_boxes(int p) { return kinds[placed[p].kind].nsrc == 3 ? 3 : 1; }
+static int panel_boxes(int p) { return placed[p].kind == K_ARTS3C ? 1 : art_count(p); }  // (compact: one frame round all)
 static void box_rect(int p, int i, float r[4]) {
     const Kind *k = &kinds[placed[p].kind];
-    part_rect(p, i, r);
-    if (panel_boxes(p) == 1) r[2] = cell_x[placed[p].col + k->cols], r[3] = cell_y[placed[p].row + k->rows];
+    place_rect(p, i, panel_boxes(p), r);
+    if (k->nsrc != 3) r[2] = cell_x[placed[p].col + k->cols], r[3] = cell_y[placed[p].row + k->rows];
 }
 
 // The 3DS picture on the panel: scale and top left (of the whole 320x240), from the upright size. What is fitted is the
@@ -119,11 +189,27 @@ static void box_rect(int p, int i, float r[4]) {
 // full width or height, its shape kept, and the background fills the rest on the other two sides.
 #define FIT_Y0 24.0f
 #define FIT_W 320.0f
-#define FIT_H 214.0f
-static void screen_fit(uint32_t w, uint32_t h, float *scale, float *x0, float *y0) {
-    float s = (float)w / FIT_W < (float)h / FIT_H ? (float)w / FIT_W : (float)h / FIT_H;
-    *scale = s, *x0 = ((float)w - FIT_W * s) * 0.5f, *y0 = ((float)h - FIT_H * s) * 0.5f - FIT_Y0 * s;
+static float fit_h(int rows) { return (float)cell_y[rows] + 1.0f - FIT_Y0; }  // (3 rows: 214, MHXX's grid)
+// The grid's rows on a w x h picture: MHXX's 3, or more while the grid at the picture's full width still fits its height.
+#define ROWS_MIN_SCALE 0.9f
+static float rows_scale(int rows, uint32_t w, uint32_t h) {
+    return fminf((float)w / FIT_W, (float)h / fit_h(rows));
 }
+static int grid_rows(uint32_t w, uint32_t h) {
+    if (!w || !h || !custom_layout) return 3;  // (a stock layout: MHXX's grid, as upstream)
+    float s3 = rows_scale(3, w, h);
+    for (int n = MAX_ROWS; n > 3; n--)
+        if (rows_scale(n, w, h) >= ROWS_MIN_SCALE * s3) return n;
+    return 3;
+}
+static void screen_fit(uint32_t w, uint32_t h, float *scale, float *x0, float *y0) {
+    float fh = fit_h(grid_rows(w, h));
+    float s = (float)w / FIT_W < (float)h / fh ? (float)w / FIT_W : (float)h / fh;
+    *scale = s, *x0 = ((float)w - FIT_W * s) * 0.5f, *y0 = ((float)h - fh * s) * 0.5f - FIT_Y0 * s;
+}
+// Is placed panel p on a w x h picture's grid? One placed in a row past its last stays off the bottom screen, and its
+// pieces on the top one (a layout made for a tall panel, on a screen with MHXX's three rows).
+static bool shown(int p, uint32_t w, uint32_t h) { return placed[p].row + kinds[placed[p].kind].rows <= grid_rows(w, h); }
 
 // In a quest: the quest clock (layer 103, its pieces at the top left) was drawn this frame or the last. The panels
 // take pieces only then; in town the same layers and places hold other windows, which stay on the top screen.
@@ -137,7 +223,10 @@ static bool in_quest(float z, float x, float y) {
 int bottom_hud_group(float z, float x, float y) {
     if (nplaced < 0) place_panels(g_config.bottom_panels[0] ? g_config.bottom_panels : BOTTOM_PANELS_DEFAULT);
     if (!in_quest(z, x, y)) return -1;
+    uint32_t pw, ph;
+    bottom_hud_size(&pw, &ph);
     for (int p = 0; p < nplaced; p++) {
+        if (!shown(p, pw, ph)) continue;
         const Kind *k = &kinds[placed[p].kind];
         for (int i = 0; i < k->nsrc; i++) {
             const Source *g = &k->src[i];
@@ -152,13 +241,61 @@ int bottom_hud_group(float z, float x, float y) {
 static _Atomic uint64_t last_piece_frame;
 bool bottom_hud_stale(void) {
     uint64_t f = atomic_load(&last_piece_frame);
-    return f && g_present_count > f + 30;  // (half a second at 60 fps: a loading screen or a menu in a quest is longer)
+    // (5 s at 60 fps: the panels keep their last picture through an area change or a short menu; back in town, or a
+    // long menu, the empty panels again)
+    return f && g_present_count > f + (custom_layout ? 300 : 30);  // (a stock layout: half a second, as upstream)
 }
 
 // ---- the draws of the pass being recorded
 #define MAX_DRAWS 256
 static BottomDraw draws[MAX_DRAWS];
 static int ndraws;
+
+// A piece of a panel's group as big as no HUD part is (an effect drawn over the screen in strips: a bush's leaves, the
+// food aura, an impact's dust) stays on the top screen: by its place alone it was taken, and the top screen showed
+// gaps where its strips went (2026-12-18). Larger than its canvas part by half again and 40 units more, either way.
+bool bottom_hud_accepts(int group, const float outline[4]) {
+    if (outline[2] <= outline[0] || outline[3] <= outline[1]) return true;  // (unknown: by its place, as before)
+    int p = group / 3, sub = group % 3;
+    if (p < 0 || p >= nplaced || !CUSTOM(placed[p].kind)) return true;
+    const Source *g = &kinds[placed[p].kind].src[sub];
+    float w = outline[2] - outline[0], h = outline[3] - outline[1];
+    if (w <= (g->x1 - g->x0) * 1.5f + 40.0f && h <= (g->y1 - g->y0) * 1.5f + 40.0f) return true;
+    static uint64_t told;
+    if (g_present_count > told + 60) {
+        told = g_present_count;
+        LOG("[bottom-hud] a %.0fx%.0f piece at %.0f,%.0f (layer %.1f) left on the top screen: too big for %s\n", w, h,
+            outline[0], outline[1], g->z, kinds[placed[p].kind].name);
+    }
+    return false;
+}
+
+bool bottom_hud_is_status(int group) {
+    int p = group / 3;
+    return p >= 0 && p < nplaced && placed[p].kind == K_STATUS2;
+}
+
+bool bottom_hud_unknown(int group, float z, float x, float y, int fmt, uint32_t count) {
+    static int take = -1;
+    if (take < 0) {
+        const char *e = getenv("MHGU_BOTTOM_UNKNOWN");
+        take = !(e && e[0] == '0');
+        LOG("[bottom-hud] pieces of unknown outline: %s\n", take ? "taken by their place" : "left on the top screen");
+    }
+    int p = group / 3;
+    static struct { int group, fmt; int x, y, z; } seen[256];
+    static int nseen;
+    int xi = (int)x, yi = (int)y, zi = (int)z;
+    bool known = false;
+    for (int i = 0; i < nseen && !known; i++)
+        known = seen[i].group == group && seen[i].fmt == fmt && seen[i].x == xi && seen[i].y == yi && seen[i].z == zi;
+    if (!known && nseen < 256) {
+        seen[nseen++] = (typeof(seen[0])){group, fmt, xi, yi, zi};
+        LOG("[bottom-hud] unknown outline: %s piece at %.1f,%.1f layer %.1f, vertex format %d, %u vertices%s\n",
+            p >= 0 && p < nplaced ? kinds[placed[p].kind].name : "?", x, y, z, fmt, count, take ? "" : " (left on top)");
+    }
+    return take;
+}
 
 void bottom_hud_record(const BottomDraw *d) {
     if (ndraws < MAX_DRAWS) draws[ndraws++] = *d;
@@ -213,6 +350,7 @@ static void free_images(void) {
 
 // The attachments for these formats at the panel's size, made again when the panel asks for another size (a window
 // the player resizes: second_display_desktop.c); the HUD pass keeps its formats.
+static bool need_full = true;  // (the picture to start over: draw_panels)
 static bool ensure_images(const VkFormat *color, uint32_t ncolor, VkFormat depth) {
     VkFormat want[9];
     uint32_t n = 0;
@@ -250,6 +388,7 @@ static bool ensure_images(const VkFormat *color, uint32_t ncolor, VkFormat depth
         return false;
     }
     LOG("[bottom-hud] %ux%u, %u attachments, colour format %d\n", img_w, img_h, n, att[0].format);
+    need_full = true;
     return true;
 }
 
@@ -352,35 +491,44 @@ static void fill_alpha(VkCommandBuffer cb, float x0, float y0, float x1, float y
 }
 static void fill(VkCommandBuffer cb, float x0, float y0, float x1, float y1, Colour c) { fill_alpha(cb, x0, y0, x1, y1, c, 1.0f); }
 
-static void draw_panels(VkCommandBuffer cb) {
+// One placed panel's frames, empty: its whole cells to the background first (what it showed before goes: a panel of
+// another number of Hunter Art boxes leaves no old box edge), then its boxes, the touched part lit, the D-pad's cross.
+static void draw_panel(VkCommandBuffer cb, int p) {
+    if (!shown(p, img_w, img_h)) return;
     float s, ox, oy;
     screen_fit(img_w, img_h, &s, &ox, &oy);
+    const Kind *k = &kinds[placed[p].kind];
+    fill_alpha(cb, ox + cell_x[placed[p].col] * s, oy + cell_y[placed[p].row] * s, ox + cell_x[placed[p].col + k->cols] * s,
+               oy + cell_y[placed[p].row + k->rows] * s, background(), background_alpha());
+    float r[4], x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    for (int i = 0; i < panel_boxes(p); i++) {
+        box_rect(p, i, r);
+        float b = 2.0f * s;
+        x0 = ox + r[0] * s, y0 = oy + r[1] * s, x1 = ox + r[2] * s - s, y1 = oy + r[3] * s - s;
+        fill(cb, x0, y0, x1, y1, k->dark ? art_frame : pad_frame);
+        fill(cb, x0 + b, y0 + b, x1 - b, y1 - b, k->dark ? art_fill : pad_fill);
+    }
+    int t = atomic_load(&touched);
+    if (t >= 0 && t / 3 == p) {  // (the touched part: a lit frame round it)
+        part_rect(p, t % 3, r);
+        float lx0 = ox + r[0] * s, ly0 = oy + r[1] * s, lx1 = ox + r[2] * s - s, ly1 = oy + r[3] * s - s, w = 2.0f * s;
+        fill(cb, lx0, ly0, lx1, ly0 + w, lit), fill(cb, lx0, ly1 - w, lx1, ly1, lit);
+        fill(cb, lx0, ly0, lx0 + w, ly1, lit), fill(cb, lx1 - w, ly0, lx1, ly1, lit);
+    }
+    if (placed[p].kind == K_DPAD) {  // (the D-pad panel's cross, as MHXX draws it there; its graphic is not in MHGU's files)
+        float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f, arm = 52.0f * s, half = 14.0f * s;
+        fill(cb, cx - arm, cy - half, cx + arm, cy + half, pad_frame);
+        fill(cb, cx - half, cy - arm, cx + half, cy + arm, pad_frame);
+    }
+}
+
+// The whole picture to the background and every panel empty: when the image is new, the panels or the background
+// changed. After that a panel is redrawn only in a frame whose HUD draws it (bottom_hud_flush), and between those
+// keeps its last picture: through an area change, the full map, a cutscene's cut, where the game leaves pieces out.
+static void draw_panels(VkCommandBuffer cb) {
     // (the whole panel, not only the 3DS picture: a bottom screen that isn't 4:3 had black bars round it)
     fill_alpha(cb, 0, 0, (float)img_w, (float)img_h, background(), background_alpha());
-    for (int p = 0; p < nplaced; p++) {
-        const Kind *k = &kinds[placed[p].kind];
-        float r[4], x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        for (int i = 0; i < panel_boxes(p); i++) {
-            box_rect(p, i, r);
-            float b = 2.0f * s;
-            x0 = ox + r[0] * s, y0 = oy + r[1] * s, x1 = ox + r[2] * s - s, y1 = oy + r[3] * s - s;
-            fill(cb, x0, y0, x1, y1, k->dark ? art_frame : pad_frame);
-            fill(cb, x0 + b, y0 + b, x1 - b, y1 - b, k->dark ? art_fill : pad_fill);
-        }
-        int t = atomic_load(&touched);
-        if (t >= 0 && t / 3 == p) {  // (the touched part: a lit frame round it)
-            float r[4];
-            part_rect(p, t % 3, r);
-            float lx0 = ox + r[0] * s, ly0 = oy + r[1] * s, lx1 = ox + r[2] * s - s, ly1 = oy + r[3] * s - s, w = 2.0f * s;
-            fill(cb, lx0, ly0, lx1, ly0 + w, lit), fill(cb, lx0, ly1 - w, lx1, ly1, lit);
-            fill(cb, lx0, ly0, lx0 + w, ly1, lit), fill(cb, lx1 - w, ly0, lx1, ly1, lit);
-        }
-        if (placed[p].kind == K_DPAD) {  // (the D-pad panel's cross, as MHXX draws it there; its graphic is not in MHGU's files)
-            float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f, arm = 52.0f * s, half = 14.0f * s;
-            fill(cb, cx - arm, cy - half, cx + arm, cy + half, pad_frame);
-            fill(cb, cx - half, cy - arm, cx + half, cy + arm, pad_frame);
-        }
-    }
+    for (int p = 0; p < nplaced; p++) draw_panel(cb, p);
 }
 
 // Panel thread: is upright pixel u, v of a w x h picture on a placed panel? Everywhere else the wallpaper shows. (By place,
@@ -390,6 +538,7 @@ bool bottom_hud_covers(uint32_t u, uint32_t v, uint32_t w, uint32_t h) {
     screen_fit(w, h, &s, &ox, &oy);
     float x = ((float)u - ox) / s, y = ((float)v - oy) / s;
     for (int p = 0; p < nplaced; p++) {
+        if (!shown(p, w, h)) continue;
         const Kind *k = &kinds[placed[p].kind];
         if (x >= cell_x[placed[p].col] && x < cell_x[placed[p].col + k->cols] && y >= cell_y[placed[p].row] &&
             y < cell_y[placed[p].row + k->rows])
@@ -417,6 +566,7 @@ void bottom_hud_empty_picture(uint32_t *px, uint32_t w, uint32_t h, bool panels)
     cpu_fill_alpha(px, w, h, 0, 0, (float)w, (float)h, background(), a);  // (the whole panel, as draw_panels)
     if (!panels) return;  // (out of a quest: the background alone, so it shows the bottom screen is on)
     for (int p = 0; p < nplaced; p++) {
+        if (!shown(p, w, h)) continue;
         const Kind *k = &kinds[placed[p].kind];
         for (int i = 0; i < panel_boxes(p); i++) {
             float r[4];
@@ -429,6 +579,7 @@ void bottom_hud_empty_picture(uint32_t *px, uint32_t w, uint32_t h, bool panels)
 }
 
 // ---- flush: the panels, the recorded draws, then the copy
+#define MAP_MARGIN 0.06f  // (of the map panel's width and height, on each side)
 // The minimap this pass: the outline of its largest piece, the map picture, as far as the game's scissor shows it. The
 // zone view and the whole-area view (Y in the pause menu, after the map is taken) draw the same piece at the same place
 // with other vertices, and every area its own size: the panel fits what is drawn, on any map.
@@ -438,7 +589,7 @@ static void find_map(const BottomDraw *d, int n) {
     map_src_found = false;
     float best = 0;
     for (int i = 0; i < n; i++) {
-        if (placed[d[i].group / 3].kind != K_MAP) continue;
+        if (base_kind(placed[d[i].group / 3].kind) != K_MAP) continue;
         float x0 = fmaxf(d[i].outline[0], d[i].clip[0]), y0 = fmaxf(d[i].outline[1], d[i].clip[1]);
         float x1 = fminf(d[i].outline[2], d[i].clip[2]), y1 = fminf(d[i].outline[3], d[i].clip[3]);
         float area = (x1 - x0) * (y1 - y0);
@@ -466,26 +617,138 @@ static void art_layout(const BottomDraw *d, int sub, float r[4], Source *src) {
     else r[1] += 0.08f * h, r[3] = r[1] + 0.54f * h;
 }
 
+// The status panel's gauges further apart than the game draws them (on the main screen they nearly touch): the stamina
+// bar down by GAUGE_GAP, the sharpness gauge by twice that, a piece that spans both bars (their bracket) stretched down
+// to reach both. By each piece's outline on the canvas (measured 2026-12-18: the health bar and its trim y 15..24, the
+// stamina bar 29..33, the sharpness gauge 40..58, all right of the clock, which ends at about x 100).
+#define GAUGE_GAP 10.0f  // (5 left the bars touching on the bottom screen)
+static void status_spacing(const BottomDraw *d, float k, float *vy, float *ky) {
+    const float *o = d->outline;
+    if (o[2] <= o[0] || o[0] < 75.0f) return;  // (outline unknown, or the clock's (its pieces start at 10..56; the
+                                               // mirrored bar ends, bottom_mirror_cap, at 78))
+    float h = o[3] - o[1], cy = (o[1] + o[3]) * 0.5f;
+    if (h > 40.0f) return;
+    if (h > 24.0f && cy < 37.0f) {  // (across both bars: its top stays, its bottom goes down with the stamina bar. Not
+        // above 14: each bar's frame (16 tall) was stretched too, so the gap closed)
+        float st = (h + GAUGE_GAP) / h;
+        *vy += k * o[1] * (1.0f - st), *ky = k * st;
+    } else if (cy >= 37.0f) *vy += 2.0f * GAUGE_GAP * k;
+    else if (cy >= 27.0f) *vy += GAUGE_GAP * k;
+}
+
+// The status panel in two rows (the player's layout, 2026-12-18): the health and stamina bars across the whole panel,
+// a maxed bar (its end at x 1086) reaching its right edge; under them the clock, and next to it the sharpness gauge and
+// whatever the weapon adds there. Each piece by its outline on the canvas: the clock's start left of x 75 (its pieces from 10 to 56; a mirrored bar end at 78), the bars'
+// pieces lie above y 37 (their middle), the gauges' below. One of unknown outline goes with the clock.
+// Sets the piece's viewport (vx, vy, scale k, height scale ky) and the part of the picture it may draw in (box).
+// Where a status piece goes, by its outline: 0 the clock (or unknown), 1 the bars, 2 the sharpness gauge (its middle
+// above y 64), 3 a weapon's gauge under it on the main screen (the hunting horn's notes, y 64..96; phials, shells).
+static int status_class(const float *o) {
+    if (!(o[2] > o[0]) || o[0] < 75.0f) return 0;
+    float cy = (o[1] + o[3]) * 0.5f;
+    return cy < 37.0f ? 1 : cy < 64.0f ? 2 : 3;
+}
+// The sharpness gauge's and the weapon gauge's outlines on the canvas this pass (bottom_hud_flush): status_layout puts them
+// side by side beside the clock, each centred on the row. No weapon gauge: width 0.
+static float sharp_box[4] = {106.0f, 32.0f, 204.0f, 64.0f}, weapon_box[4];
+
+static void status_layout(const BottomDraw *d, int p, float s, float ox, float oy, float *vx, float *vy, float *k,
+                          float *ky, float box[4]) {
+    float X0 = ox + (cell_x[placed[p].col] + 2.0f) * s, X1 = ox + (cell_x[placed[p].col + 4] - 3.0f) * s;
+    float Y0 = oy + (cell_y[placed[p].row] + 2.0f) * s, Y1 = oy + (cell_y[placed[p].row + 1] - 3.0f) * s;
+    float W = X1 - X0, H = Y1 - Y0, padx = 0.03f * W, pady = 0.08f * H;
+    // (the bars: x 100..1090, y 10..42 and the stamina bar's GAUGE_GAP; BAR_TALL times as tall as wide scale: at the
+    // width's scale alone they were thin lines, hard to read)
+    #define BAR_TALL 1.55f  // (1.8 with FILL_THICK 2.5 looked too thick, 1.0 (the main screen's) too thin, 1.4 good but a touch thin)
+    // (from the mirrored end piece's left edge (x 78: bottom_mirror_cap) to a maxed bar's end (1086), lined up with the
+    // clock's left edge under them and as far from the panel's right edge)
+    float bl = X0 + padx;
+    float kb = (X1 - padx - bl) / (1086.0f - 78.0f), kby = BAR_TALL * kb, btop = Y0 + pady, bh = (32.0f + GAUGE_GAP) * kby;
+    const float *o = d->outline;
+    int cls = status_class(o);
+    bool clock = cls == 0, bars = cls == 1;
+    if (bars) {
+        *k = kb, *ky = kby, *vx = bl - 78.0f * kb, *vy = btop - 10.0f * kby;
+        status_spacing(d, kby, vy, ky);
+        // (the colour fills, 4 units tall in their 16-unit frames (health y 20..24, stamina 29.5..33.5): FILL_THICK times
+        // that about their middle, still inside the frames; the frames and end pieces as they are)
+        #define FILL_THICK 1.0f
+        float fh = o[3] - o[1], fc = (o[1] + o[3]) * 0.5f;
+        if (fh <= 6.0f && o[2] - o[0] > 30.0f) *vy += fc * *ky * (1.0f - FILL_THICK), *ky *= FILL_THICK;
+        box[0] = X0 + padx * 0.5f, box[1] = Y0, box[2] = X1 - padx * 0.5f, box[3] = btop + bh + pady * 0.5f;
+        return;
+    }
+    // (the row under them: the clock (x 8..106, y 10..104) its height, the gauges at its scale beside it, their middle (the
+    // sharpness gauge's, y 48) level with the clock's (59))
+    float ltop = btop + bh + 0.06f * H, lbot = Y1 - pady, kc = (lbot - ltop) / 94.0f, left = X0 + padx;
+    *k = *ky = kc;
+    if (clock) {
+        *vx = left - 8.0f * kc, *vy = ltop - 10.0f * kc;
+        box[0] = left, box[1] = ltop - pady * 0.5f, box[2] = left + 98.0f * kc, box[3] = Y1;
+    } else {
+        // (the sharpness gauge, and right of it a weapon's gauge (on the main screen under it), at one scale: the taller of
+        // them GAUGE_FILL of the row's height, as long as both fit across. Stacked, at the clock's scale, they were small
+        // and the pair sat low)
+        #define GAUGE_FILL 0.6f
+        // (GAUGE_GAP_X of the panel's width after the clock and between the gauges: 2% looked tight)
+        #define GAUGE_GAP_X 0.035f
+        float gl = left + 98.0f * kc + GAUGE_GAP_X * W, gap = GAUGE_GAP_X * W, rc = (ltop + lbot) * 0.5f;
+        float sw = fmaxf(sharp_box[2] - sharp_box[0], 0.0f), ww = fmaxf(weapon_box[2] - weapon_box[0], 0.0f);
+        float th = fmaxf(sw > 0 ? sharp_box[3] - sharp_box[1] : 0.0f, ww > 0 ? weapon_box[3] - weapon_box[1] : 0.0f);
+        float sgap = sw > 0 && ww > 0 ? gap : 0.0f;
+        float gk = GAUGE_FILL * (lbot - ltop) / fmaxf(th, 1.0f), room = X1 - padx - gl - sgap;
+        if ((sw + ww) * gk > room) gk = room / fmaxf(sw + ww, 1.0f);
+        const float *gb = cls == 2 ? sharp_box : weapon_box;
+        float x = cls == 2 ? gl : gl + sw * gk + sgap;
+        *k = *ky = gk, *vx = x - gb[0] * gk, *vy = rc - (gb[1] + gb[3]) * 0.5f * gk;
+        box[0] = x - 0.005f * W, box[2] = cls == 2 ? x + sw * gk + gap * 0.5f : X1 - padx * 0.5f;
+        box[1] = ltop - pady * 0.5f, box[3] = Y1;
+    }
+}
+
 static void replay(VkCommandBuffer cb, const BottomDraw *d) {
     int p = d->group / 3, sub = d->group % 3;
     const Source *g = &kinds[placed[p].kind].src[sub];
     static const Source map_frame = {105.0f, 1030.0f, 130.0f, 1200.0f, 315.0f};
-    if (placed[p].kind == K_MAP) g = map_src_found ? &map_src : &map_frame;
+    if (base_kind(placed[p].kind) == K_MAP) g = map_src_found ? &map_src : &map_frame;
     float s, ox, oy, r[4];
     screen_fit(img_w, img_h, &s, &ox, &oy);
     part_rect(p, sub, r);
+    if (placed[p].kind == K_MAP2) {  // (a margin round the map: fitted to the panel's edges, its area numbers were cut off)
+        float mx = (r[2] - r[0]) * MAP_MARGIN, my = (r[3] - r[1]) * MAP_MARGIN;
+        r[0] += mx, r[2] -= mx, r[1] += my, r[3] -= my;
+    }
     Source art_part;
-    if (kinds[placed[p].kind].nsrc == 3) art_layout(d, sub, r, &art_part), g = &art_part;
+    if (placed[p].kind == K_ARTS3C) {  // (the whole row as the game draws it, button and gauge together)
+        // (measured: a row's pieces span x 694..962, y 565..612 for the top row; the box from the prompt's 656 left it off
+        // centre to the right)
+        art_part = (Source){100.0f, 690.0f, art_bar.y0 + ART_ROW_STEP * (float)sub, 966.0f, art_bar.y1 + ART_ROW_STEP * (float)sub};
+        // (one frame round all of them: inside it, as drawn (its 2-pixel frame, its bottom and right edge one pixel short:
+        // draw_panel), a row per art equipped with 6% of the row above and below the art. A frame per art and 12% each
+        // left them too small, 3 arts in 2x1)
+        const Kind *kk = &kinds[placed[p].kind];
+        float ix0 = cell_x[placed[p].col] + 2.0f, ix1 = cell_x[placed[p].col + kk->cols] - 3.0f;
+        float iy0 = cell_y[placed[p].row] + 2.0f, iy1 = cell_y[placed[p].row + kk->rows] - 3.0f;
+        int n = art_count(p), i = art_place(p, sub);
+        float rh = (iy1 - iy0) / (float)n, pad = 0.06f * rh, w = ix1 - ix0;
+        r[0] = ix0 + 0.03f * w, r[2] = ix1 - 0.03f * w, r[1] = iy0 + rh * (float)i + pad, r[3] = iy0 + rh * (float)(i + 1) - pad;
+        g = &art_part;
+    } else if (kinds[placed[p].kind].nsrc == 3) art_layout(d, sub, r, &art_part), g = &art_part;
     float sw = (r[2] - r[0]) * s, sh = (r[3] - r[1]) * s;
     float k = sw / (g->x1 - g->x0) < sh / (g->y1 - g->y0) ? sw / (g->x1 - g->x0) : sh / (g->y1 - g->y0);
     float w = (g->x1 - g->x0) * k, h = (g->y1 - g->y0) * k;
     float left = ox + r[0] * s + (sw - w) * 0.5f, top = oy + r[1] * s + (sh - h) * 0.5f;
-    float vx = left - g->x0 * k, vy = top - g->y0 * k;
+    float vx = left - g->x0 * k, vy = top - g->y0 * k, ky = k;
+    if (placed[p].kind == K_STATUS2) {
+        float box[4];
+        status_layout(d, p, s, ox, oy, &vx, &vy, &k, &ky, box);
+        left = box[0], top = box[1], w = box[2] - box[0], h = box[3] - box[1];
+    }
     // (flipped as exec.c set_viewport does, so the pieces come out as the game's own pass draws them)
-    VkViewport vp = {vx, vy + 720.0f * k, 1280.0f * k, -720.0f * k, 0.0f, 1.0f};
+    VkViewport vp = {vx, vy + 720.0f * ky, 1280.0f * k, -720.0f * ky, 0.0f, 1.0f};
     // (the panel part, narrowed to the game's own scissor for the piece)
-    float c0 = fmaxf(left, vx + d->clip[0] * k), c1 = fmaxf(top, vy + d->clip[1] * k);
-    float c2 = fminf(left + w, vx + d->clip[2] * k), c3 = fminf(top + h, vy + d->clip[3] * k);
+    float c0 = fmaxf(left, vx + d->clip[0] * k), c1 = fmaxf(top, vy + d->clip[1] * ky);
+    float c2 = fminf(left + w, vx + d->clip[2] * k), c3 = fminf(top + h, vy + d->clip[3] * ky);
     if (c0 < 0) c0 = 0;
     if (c1 < 0) c1 = 0;
     if (c2 <= c0 || c3 <= c1) return;
@@ -506,6 +769,30 @@ static void replay(VkCommandBuffer cb, const BottomDraw *d) {
     }
 }
 
+// (measuring) Every 10 s in a quest, each panel's pieces' outline on the game's canvas, from their vertices: where the
+// game really draws them, to size the panels' canvas parts by.
+static void log_extents(const BottomDraw *d, int n) {
+    static uint64_t last;
+    if (g_present_count < last + 600) return;
+    last = g_present_count;
+    for (int p = 0; p < nplaced && p < MAX_PLACED; p++) {
+        float x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
+        int cnt = 0;
+        for (int i = 0; i < n; i++) {
+            if (d[i].group / 3 != p || d[i].outline[2] <= d[i].outline[0]) continue;
+            x0 = fminf(x0, d[i].outline[0]), y0 = fminf(y0, d[i].outline[1]);
+            x1 = fmaxf(x1, d[i].outline[2]), y1 = fmaxf(y1, d[i].outline[3]);
+            cnt++;
+        }
+        if (cnt) LOG("[bottom-hud] extent %s: %d pieces, x %.1f..%.1f y %.1f..%.1f\n", kinds[placed[p].kind].name, cnt, x0, x1, y0, y1);
+        static int status_lists;  // (the status panel's pieces one by one, every minute: how status_spacing sorts them)
+        if (base_kind(placed[p].kind) == K_STATUS && status_lists++ % 6 == 0)
+            for (int i = 0; i < n; i++)
+                if (d[i].group / 3 == p)
+                    LOG("[bottom-hud] status piece %.1f,%.1f..%.1f,%.1f\n", d[i].outline[0], d[i].outline[1], d[i].outline[2], d[i].outline[3]);
+    }
+}
+
 bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color, uint32_t ncolor, VkFormat depth,
                       uint32_t samples, uint64_t seq) {
     int n = ndraws;
@@ -514,16 +801,40 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
     if (n) atomic_store(&last_piece_frame, g_present_count);
     if (!n || !atomic_load(&want_w)) return false;  // (only a pass that drew panel pieces: other passes, a shadow map's
                                                      // depth-only one among them, are never touched)
-    bool first = cleared_frame != g_present_count;  // (the first of this frame's HUD passes starts the picture)
+    bool first = cleared_frame != g_present_count;  // (the first of this frame's HUD passes)
     if (samples != 1) {
         static bool told;
         if (!told) told = true, LOG("[bottom-hud] the HUD pass is multisampled: not drawn\n");
         return false;
     }
+    for (int p = 0; p < nplaced && p < MAX_PLACED; p++) {  // (the art rows this pass drew: the arts equipped)
+        if (kinds[placed[p].kind].nsrc != 3) continue;
+        int m = 0;
+        for (int i = 0; i < n; i++)
+            if (draws[i].group / 3 == p) m |= 1 << draws[i].group % 3;
+        // (more arts at once; fewer only once they've held 30 frames, so a row the game skips for a moment (a gauge
+        // flashing) doesn't make the panel jump)
+        static int fewer_mask[MAX_PLACED], fewer_frames[MAX_PLACED];
+        int now = atomic_load(&art_mask[p]);
+        if (!m || m == now) { fewer_frames[p] = 0; continue; }
+        if ((m & now) == now) fewer_frames[p] = 0;
+        else if (m != fewer_mask[p]) { fewer_mask[p] = m, fewer_frames[p] = 1; continue; }
+        else if (++fewer_frames[p] < 30) continue;
+        {
+            atomic_store(&art_mask[p], (uint8_t)m);
+            LOG("[bottom-hud] %s: art rows %s%s%s\n", kinds[placed[p].kind].name, m & 1 ? "0" : "", m & 2 ? "1" : "", m & 4 ? "2" : "");
+        }
+    }
     if (!ensure_images(color, ncolor, depth) || !ensure_slots()) return false;
     vk_full_barrier(cb);
-    if (first) {
-        cleared_frame = g_present_count;
+    static int last_bg = -1;
+    if (panels_new || last_bg != (int)g_config.bottom_background) need_full = true;
+    panels_new = false, last_bg = (int)g_config.bottom_background;
+    if (first) cleared_frame = g_present_count;
+    bool full = need_full || (!custom_layout && first);  // (a stock layout: the whole picture each frame, as upstream)
+    if (full) {
+        need_full = false;
+        for (int p = 0; p < MAX_PLACED; p++) panel_frame[p] = 0;
         VkClearColorValue black = {{0, 0, 0, background_alpha()}};
         VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, att[0].b.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &rg);
@@ -535,14 +846,71 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
                                 .framebuffer = vk_framebuffer(rp, views, natt, img_w, img_h),
                                 .renderArea = {{0, 0}, {img_w, img_h}}};
     vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
-    if (first) draw_panels(cb);
+    if (full) draw_panels(cb);
+    bool held[MAX_PLACED] = {false};
+    {  // (the panels this pass draws, each once a frame: emptied before its pieces; the rest keep what they showed)
+        int cnt[MAX_PLACED] = {0};
+        for (int i = 0; i < n; i++)
+            if (draws[i].group / 3 < MAX_PLACED) cnt[draws[i].group / 3]++;
+        // (the party list: the game leaves the Palicoes' rows out for a moment (an area change) and keeps the hunter's.
+        // Fewer pieces than it had: the panel keeps its last picture, for up to 3 s; still fewer after that (a Palico
+        // gone), the shorter list)
+        static int most[MAX_PLACED];
+        static uint64_t most_frame[MAX_PLACED];
+        for (int p = 0; p < nplaced && p < MAX_PLACED; p++) {
+            if (cnt[p] && placed[p].kind == K_STATUS2) {
+                // (the status panel: the game leaves a weapon's gauge (the horn's notes) out for a moment at an area
+                // change. Without it, the panel keeps its last picture for up to 2 s; still without it after that (another
+                // weapon), the panel without it)
+                static uint64_t weapon_frame[MAX_PLACED];
+                bool weapon = false;
+                for (int i = 0; i < n && !weapon; i++) weapon = draws[i].group / 3 == p && status_class(draws[i].outline) == 3;
+                if (weapon) weapon_frame[p] = g_present_count;
+                else if (weapon_frame[p] && g_present_count <= weapon_frame[p] + 120) held[p] = true;
+                continue;
+            }
+            if (!cnt[p] || placed[p].kind != K_PALICO2) continue;
+            if (cnt[p] >= most[p] || g_present_count > most_frame[p] + 180) most[p] = cnt[p], most_frame[p] = g_present_count;
+            else held[p] = true;
+        }
+        for (int p = 0; p < nplaced && p < MAX_PLACED && custom_layout; p++)
+            if (((cnt[p] && !held[p]) || (first && placed[p].kind == K_DPAD)) && panel_frame[p] != g_present_count) {
+                draw_panel(cb, p);
+                panel_frame[p] = g_present_count;
+            }
+    }
     if (g_hudtrace_active)  // (debug, control file "hudtrace": the panel pieces of this pass and the game's scissor of each)
         for (int i = 0; i < n; i++)
             LOG("[bottom-hud] piece %d (panel %d part %d) count %u outline %.0f,%.0f..%.0f,%.0f clip %.0f,%.0f..%.0f,%.0f\n", i,
                 draws[i].group / 3, draws[i].group % 3, draws[i].count, draws[i].outline[0], draws[i].outline[1],
                 draws[i].outline[2], draws[i].outline[3], draws[i].clip[0], draws[i].clip[1], draws[i].clip[2], draws[i].clip[3]);
     find_map(draws, n);
-    for (int i = 0; i < n; i++) replay(cb, &draws[i]);
+    log_extents(draws, n);
+    {  // (the status panel's sharpness and weapon gauges this pass: status_layout places them)
+        float b[2][4] = {{INFINITY, INFINITY, -INFINITY, -INFINITY}, {INFINITY, INFINITY, -INFINITY, -INFINITY}};
+        bool any = false;
+        for (int i = 0; i < n; i++) {
+            if (draws[i].group / 3 >= nplaced || placed[draws[i].group / 3].kind != K_STATUS2 || held[draws[i].group / 3]) continue;
+            any = true;
+            int c = status_class(draws[i].outline);
+            if (c < 2) continue;
+            const float *o = draws[i].outline;
+            float *t = b[c - 2];
+            t[0] = fminf(t[0], o[0]), t[1] = fminf(t[1], o[1]), t[2] = fmaxf(t[2], o[2]), t[3] = fmaxf(t[3], o[3]);
+        }
+        if (any) {
+            // (which of them are drawn, their places at full size (measured): as drawn, they scale in as a quest starts,
+            // and fitted to the row each frame they grew. None: a weapon without one, a bow or bowgun, the weapon's gauge
+            // takes its place)
+            static const float sharp_full[4] = {106.0f, 32.0f, 204.0f, 64.0f}, weapon_full[4] = {106.0f, 64.0f, 272.0f, 96.0f};
+            if (b[0][2] > b[0][0]) memcpy(sharp_box, sharp_full, sizeof sharp_box);
+            else memset(sharp_box, 0, sizeof sharp_box);
+            if (b[1][2] > b[1][0]) memcpy(weapon_box, weapon_full, sizeof weapon_box);
+            else memset(weapon_box, 0, sizeof weapon_box);
+        }
+    }
+    for (int i = 0; i < n; i++)
+        if (draws[i].group / 3 >= MAX_PLACED || !held[draws[i].group / 3]) replay(cb, &draws[i]);
     vkCmdEndRenderPass(cb);
     vk_full_barrier(cb);
     copy_out(cb, seq);
@@ -591,16 +959,20 @@ void bottom_hud_touch(bool down, uint32_t u, uint32_t v) {
         screen_fit(atomic_load(&want_w), atomic_load(&want_h), &s, &ox, &oy);
         float x = ((float)u - ox) / s, y = ((float)v - oy) / s;  // (3DS bottom screen pixels)
         for (int p = 0; p < nplaced; p++) {
+            if (!shown(p, atomic_load(&want_w), atomic_load(&want_h))) continue;
             const Kind *k = &kinds[placed[p].kind];
             float x0 = cell_x[placed[p].col], x1 = cell_x[placed[p].col + k->cols], y0 = cell_y[placed[p].row], y1 = cell_y[placed[p].row + k->rows];
             if (x < x0 || x >= x1 || y < y0 || y >= y1) continue;
             float fx = (x - x0) / (x1 - x0), fy = (y - y0) / (y1 - y0);
-            int part = k->nsrc == 3 ? (int)((k->across ? fx : fy) * 3.0f) : 0;
-            atomic_store(&touched, p * 3 + (part > 2 ? 2 : part));
+            // (an arts panel: the place touched among the arts equipped, and the art row there, whose button it presses)
+            int n = art_count(p), place = k->nsrc == 3 ? (int)((k->across ? fx : fy) * (float)n) : 0;
+            int part = k->nsrc == 3 ? art_row(p, place < n ? place : n - 1) : 0;
+            atomic_store(&touched, p * 3 + part);
             static const int art_button[3] = {BTN_X, BTN_A, BTN_B};
-            switch (placed[p].kind) {
-            case K_ARTS3V: b = 1ull << BTN_ZL | 1ull << art_button[fy < 1.0f / 3 ? 0 : fy < 2.0f / 3 ? 1 : 2]; break;
-            case K_ARTS3H: b = 1ull << BTN_ZL | 1ull << art_button[fx < 1.0f / 3 ? 0 : fx < 2.0f / 3 ? 1 : 2]; break;
+            switch (base_kind(placed[p].kind)) {
+            case K_ARTS3V:
+            case K_ARTS3C:
+            case K_ARTS3H: b = 1ull << BTN_ZL | 1ull << art_button[part]; break;
             case K_ITEMBAR:
                 // (the sides turn the bar one item per touch, through the wheel's path: hle/itembar.c, with the game's
                 // own checks; the middle uses the item, Y as on a pad)
