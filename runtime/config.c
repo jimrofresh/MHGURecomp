@@ -180,7 +180,8 @@
     .bottom_panels = BOTTOM_PANELS_DEFAULT,                                                         \
     .bottom_background = BOTTOM_BG_DARK,                                                            \
     .bottom_wallpaper = "",                                                                         \
-    .bottom_panel_colour = "MHXX",                                                                         \
+    .bottom_panel_colour = "MHXX",                                                                  \
+    .bottom_panel_borders = 1,                                                                         \
     .bottom_window = BOTTOM_WINDOW_FULL,                                                            \
 
 Config g_config = {CONFIG_DEFAULT_VALUES};
@@ -840,6 +841,10 @@ static const char DEFAULT_INI[] =
     "; Default: MHXX\n"
     "PanelColor = MHXX\n"
     "\n"
+    "; The panels' borders (their frames, in a shade of PanelColor). Off: each panel is its fill colour alone\n"
+    "; Default: On\n"
+    "PanelBorders = On\n"
+    "\n"
     "; The wallpaper: a 24-bit BMP you put in the wallpapers folder (beside the game; Android: in the app's files), scaled\n"
     "; to cover the screen.\n"
     "; Empty: each BMP of the folder in turn, 30 seconds each\n"
@@ -1088,6 +1093,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Dual Screen", "SecondDisplay", second_display, false),
     {"Dual Screen", "Panels", SET_TEXT, F(bottom_panels), sizeof g_config.bottom_panels, 0, 0, NULL, NULL, false, ERR_PANELS},
     {"Dual Screen", "Background", SET_CHOICE, F(bottom_background), 0, 0, 0, "Wallpaper,Dark,Black", NULL, false, ERR_MISC},
+    ON_OFF("Dual Screen", "PanelBorders", bottom_panel_borders, false),
     {"Dual Screen", "PanelColor", SET_TEXT, F(bottom_panel_colour), sizeof g_config.bottom_panel_colour, 0, 0, NULL, NULL, false, ERR_PANEL_COLOUR},
     {"Dual Screen", "Wallpaper", SET_TEXT, F(bottom_wallpaper), sizeof g_config.bottom_wallpaper, 0, 0, NULL, NULL, false, ERR_WALLPAPER},
     {"Dual Screen", "Window", SET_CHOICE, F(bottom_window), 0, 0, 0, "FullScreen,Windowed|Window", NULL, false, ERR_MISC},

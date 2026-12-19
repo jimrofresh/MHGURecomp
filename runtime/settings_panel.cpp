@@ -480,7 +480,7 @@ bool equal(const Config &a, const Config &b) {
         return false;
 #ifdef MHGU_DUAL_SCREEN
     if (a.second_display != b.second_display || strcmp(a.bottom_panels, b.bottom_panels) || a.bottom_background != b.bottom_background ||
-        strcmp(a.bottom_panel_colour, b.bottom_panel_colour) ||
+        strcmp(a.bottom_panel_colour, b.bottom_panel_colour) || a.bottom_panel_borders != b.bottom_panel_borders ||
         strcmp(a.bottom_wallpaper, b.bottom_wallpaper) || a.bottom_window != b.bottom_window || a.swap_screens != b.swap_screens)
         return false;
 #endif
@@ -2221,6 +2221,7 @@ void reset_section() {
         SDL_strlcpy(c.bottom_panels, f.bottom_panels, sizeof c.bottom_panels);
         c.bottom_background = f.bottom_background;
         SDL_strlcpy(c.bottom_panel_colour, f.bottom_panel_colour, sizeof c.bottom_panel_colour);
+        c.bottom_panel_borders = f.bottom_panel_borders;
         SDL_strlcpy(c.bottom_wallpaper, f.bottom_wallpaper, sizeof c.bottom_wallpaper);
         c.bottom_window = f.bottom_window;
 #endif
@@ -2352,6 +2353,7 @@ void reset_section() {
         SDL_strlcpy(c.bottom_panels, f.bottom_panels, sizeof c.bottom_panels);
         c.bottom_background = f.bottom_background;
         SDL_strlcpy(c.bottom_panel_colour, f.bottom_panel_colour, sizeof c.bottom_panel_colour);
+        c.bottom_panel_borders = f.bottom_panel_borders;
         SDL_strlcpy(c.bottom_wallpaper, f.bottom_wallpaper, sizeof c.bottom_wallpaper);
         c.swap_screens = f.swap_screens;
 #endif
@@ -2722,6 +2724,7 @@ void dual_screen_rows(std::vector<Row> &r) {
             ini("PanelColor"));
         r.back().help = tr("Your own colour: set PanelColor in mhgurecomp.ini to 6 hex digits RRGGBB, e.g. 2e302c.");
     }
+    add_bool(r, "dual.panel_borders", "Bottom screen panel borders", &c.bottom_panel_borders, ini("PanelBorders"));
     if (c.bottom_background != BOTTOM_BG_WALLPAPER) return;
     std::vector<std::string> files = wallpaper_files();
     files.insert(files.begin(), "");
@@ -3296,6 +3299,7 @@ bool save() {
     SDL_strlcpy(g_config.bottom_panels, s.draft.bottom_panels, sizeof g_config.bottom_panels);
     g_config.bottom_background = s.draft.bottom_background;
     SDL_strlcpy(g_config.bottom_panel_colour, s.draft.bottom_panel_colour, sizeof g_config.bottom_panel_colour);
+    g_config.bottom_panel_borders = s.draft.bottom_panel_borders;
     SDL_strlcpy(g_config.bottom_wallpaper, s.draft.bottom_wallpaper, sizeof g_config.bottom_wallpaper);
     g_config.bottom_window = s.draft.bottom_window;
     int swapped_before = g_config.swap_screens;

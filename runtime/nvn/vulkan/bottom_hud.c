@@ -489,23 +489,17 @@ typedef struct { float r, g, b; } Colour;
 static _Atomic int touched = -1;  // the panel part under the finger (panel * 3 + part), -1 none: drawn lit, as on MHXX
 static const Colour lit = RGB(0xf0c838);  // (a touched panel's frame: MHXX lights the panel under the finger)
 static const Colour screen_bg = RGB(0x292d29);
-static Colour art_frame = RGB(0x8e8563), art_fill = RGB(0x6e684d), pad_frame = RGB(0xb7a97b), pad_fill = RGB(0xe6e3c5);
+static Colour dpad_cross = RGB(0xb7a97b), art_frame = RGB(0x8e8563), art_fill = RGB(0x6e684d), pad_frame = RGB(0xb7a97b), pad_fill = RGB(0xe6e3c5);
 
 // [Dual Screen] PanelColor: the panels' fill, a preset or RRGGBB. MHXX keeps its sampled colours; any other colour shades
 // the frames and the Hunter Arts panels from the fill (a light fill: darker frames and arts, as MHXX's; a dark one: lighter
-// frames). Returns whether the colours changed since the last call (the panels are then redrawn).
-static bool update_palette(void) {
-    static char last[sizeof g_config.bottom_panel_colour] = "\x01";
-    const char *v = g_config.bottom_panel_colour;
-    if (!strcmp(last, v)) return false;
-    snprintf(last, sizeof last, "%s", v);
+// frames).
+static void set_palette(const char *v) {
     static const struct { const char *name; uint32_t rgb; } presets[] = {
         {"Stone", 0x8c897e}, {"Slate", 0x3a4552}, {"Dark", 0x2e302c}, {"Black", 0x000000}};
-    if (!v[0] || !strcasecmp(v, "MHXX")) {
-        art_frame = (Colour)RGB(0x8e8563), art_fill = (Colour)RGB(0x6e684d), pad_frame = (Colour)RGB(0xb7a97b),
-        pad_fill = (Colour)RGB(0xe6e3c5);
-        return true;
-    }
+    art_frame = (Colour)RGB(0x8e8563), art_fill = (Colour)RGB(0x6e684d), pad_frame = (Colour)RGB(0xb7a97b),
+    pad_fill = (Colour)RGB(0xe6e3c5);  // (MHXX's, also for a value that is neither a preset nor RRGGBB)
+    if (!v[0] || !strcasecmp(v, "MHXX")) return;
     uint32_t rgb = 0;
     bool found = false;
     for (size_t i = 0; i < sizeof presets / sizeof presets[0]; i++)
@@ -513,12 +507,7 @@ static bool update_palette(void) {
     if (!found) {
         char *end;
         unsigned long h = strtoul(v, &end, 16);
-        if (strlen(v) != 6 || *end) {
-            LOG("[bottom-hud] PanelColor %s: not a preset or RRGGBB, MHXX's used\n", v);
-            art_frame = (Colour)RGB(0x8e8563), art_fill = (Colour)RGB(0x6e684d), pad_frame = (Colour)RGB(0xb7a97b),
-            pad_fill = (Colour)RGB(0xe6e3c5);
-            return true;
-        }
+        if (strlen(v) != 6 || *end) { LOG("[bottom-hud] PanelColor %s: not a preset or RRGGBB, MHXX's used\n", v); return; }
         rgb = (uint32_t)h;
     }
     Colour f = RGB(rgb);
@@ -530,6 +519,19 @@ static bool update_palette(void) {
     else pad_frame = TOWARD_WHITE(f, 0.22f), art_fill = SCALE(f, 0.8f), art_frame = TOWARD_WHITE(f, 0.18f);
     #undef SCALE
     #undef TOWARD_WHITE
+}
+// ([Dual Screen] PanelBorders off: the frames in the fill's colour, the panels plain.) Returns whether the colours changed
+// since the last call (the panels are then redrawn).
+static bool update_palette(void) {
+    static char last[sizeof g_config.bottom_panel_colour] = "\x01";
+    static int last_borders = -1;
+    const char *v = g_config.bottom_panel_colour;
+    if (!strcmp(last, v) && last_borders == g_config.bottom_panel_borders) return false;
+    snprintf(last, sizeof last, "%s", v);
+    last_borders = g_config.bottom_panel_borders;
+    set_palette(v);
+    dpad_cross = pad_frame;  // (the D-pad's cross: in the frames' colour, borders or not)
+    if (!last_borders) pad_frame = pad_fill, art_frame = art_fill;
     return true;
 }
 
@@ -541,7 +543,12 @@ static float background_alpha(void) { return g_config.bottom_background == BOTTO
 static void fill_alpha(VkCommandBuffer cb, float x0, float y0, float x1, float y1, Colour c, float alpha) {
     VkClearAttachment a = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .colorAttachment = 0,
                            .clearValue.color = {{c.r, c.g, c.b, alpha}}};
-    VkClearRect r = {.rect = {{(int32_t)x0, (int32_t)y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}}, .layerCount = 1};
+    // (each edge rounded on its own: from x0's truncation and the width's, two panels side by side left a pixel between)
+    int32_t ix0 = (int32_t)lroundf(x0), iy0 = (int32_t)lroundf(y0), ix1 = (int32_t)lroundf(x1), iy1 = (int32_t)lroundf(y1);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 <= ix0 || iy1 <= iy0) return;
+    VkClearRect r = {.rect = {{ix0, iy0}, {(uint32_t)(ix1 - ix0), (uint32_t)(iy1 - iy0)}}, .layerCount = 1};
     vkCmdClearAttachments(cb, 1, &a, 1, &r);
 }
 static void fill(VkCommandBuffer cb, float x0, float y0, float x1, float y1, Colour c) { fill_alpha(cb, x0, y0, x1, y1, c, 1.0f); }
@@ -559,7 +566,10 @@ static void draw_panel(VkCommandBuffer cb, int p) {
     for (int i = 0; i < panel_boxes(p); i++) {
         box_rect(p, i, r);
         float b = 2.0f * s;
-        x0 = ox + r[0] * s, y0 = oy + r[1] * s, x1 = ox + r[2] * s - s, y1 = oy + r[3] * s - s;
+        // (the box one pixel short of the next cell: the gap between frames, as MHXX's bottom screen. PanelBorders off: to
+        // the cell's edge, the panels one surface with no line of background between them)
+        float gap = g_config.bottom_panel_borders ? s : 0.0f;
+        x0 = ox + r[0] * s, y0 = oy + r[1] * s, x1 = ox + r[2] * s - gap, y1 = oy + r[3] * s - gap;
         fill(cb, x0, y0, x1, y1, k->dark ? art_frame : pad_frame);
         fill(cb, x0 + b, y0 + b, x1 - b, y1 - b, k->dark ? art_fill : pad_fill);
     }
@@ -572,8 +582,8 @@ static void draw_panel(VkCommandBuffer cb, int p) {
     }
     if (placed[p].kind == K_DPAD) {  // (the D-pad panel's cross, as MHXX draws it there; its graphic is not in MHGU's files)
         float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f, arm = 52.0f * s, half = 14.0f * s;
-        fill(cb, cx - arm, cy - half, cx + arm, cy + half, pad_frame);
-        fill(cb, cx - half, cy - arm, cx + half, cy + arm, pad_frame);
+        fill(cb, cx - arm, cy - half, cx + arm, cy + half, dpad_cross);
+        fill(cb, cx - half, cy - arm, cx + half, cy + arm, dpad_cross);
     }
 }
 
@@ -607,8 +617,9 @@ bool bottom_hud_covers(uint32_t u, uint32_t v, uint32_t w, uint32_t h) {
 // bottom screen shows before the game's first picture of a quest. The same rectangles as draw_panels.
 static void cpu_fill_alpha(uint32_t *px, uint32_t w, uint32_t h, float x0, float y0, float x1, float y1, Colour c, uint32_t a) {
     uint32_t v = a << 24 | (uint32_t)(c.b * 255.0f) << 16 | (uint32_t)(c.g * 255.0f) << 8 | (uint32_t)(c.r * 255.0f);
-    for (uint32_t y = y0 < 0 ? 0 : (uint32_t)y0; y < h && y < (uint32_t)y1; y++)
-        for (uint32_t x = x0 < 0 ? 0 : (uint32_t)x0; x < w && x < (uint32_t)x1; x++) px[y * w + x] = v;
+    long ry0 = lroundf(y0), ry1 = lroundf(y1), rx0 = lroundf(x0), rx1 = lroundf(x1);
+    for (long y = ry0 < 0 ? 0 : ry0; y < (long)h && y < ry1; y++)
+        for (long x = rx0 < 0 ? 0 : rx0; x < (long)w && x < rx1; x++) px[y * w + x] = v;
 }
 static void cpu_fill(uint32_t *px, uint32_t w, uint32_t h, float x0, float y0, float x1, float y1, Colour c) {
     cpu_fill_alpha(px, w, h, x0, y0, x1, y1, c, 0xff);
@@ -628,7 +639,8 @@ void bottom_hud_empty_picture(uint32_t *px, uint32_t w, uint32_t h, bool panels)
         for (int i = 0; i < panel_boxes(p); i++) {
             float r[4];
             box_rect(p, i, r);
-            float x0 = ox + r[0] * s, y0 = oy + r[1] * s, x1 = ox + r[2] * s - s, y1 = oy + r[3] * s - s, b = 2.0f * s;
+            float gap = g_config.bottom_panel_borders ? s : 0.0f;
+            float x0 = ox + r[0] * s, y0 = oy + r[1] * s, x1 = ox + r[2] * s - gap, y1 = oy + r[3] * s - gap, b = 2.0f * s;
             cpu_fill(px, w, h, x0, y0, x1, y1, k->dark ? art_frame : pad_frame);
             cpu_fill(px, w, h, x0 + b, y0 + b, x1 - b, y1 - b, k->dark ? art_fill : pad_fill);
         }
