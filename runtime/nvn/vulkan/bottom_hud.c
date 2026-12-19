@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <math.h>
 #include <time.h>
 
@@ -475,8 +476,50 @@ typedef struct { float r, g, b; } Colour;
 #define RGB(h) {((h) >> 16 & 0xff) / 255.0f, ((h) >> 8 & 0xff) / 255.0f, ((h) & 0xff) / 255.0f}
 static _Atomic int touched = -1;  // the panel part under the finger (panel * 3 + part), -1 none: drawn lit, as on MHXX
 static const Colour lit = RGB(0xf0c838);  // (a touched panel's frame: MHXX lights the panel under the finger)
-static const Colour screen_bg = RGB(0x292d29), art_frame = RGB(0x8e8563), art_fill = RGB(0x6e684d),
-                    pad_frame = RGB(0xb7a97b), pad_fill = RGB(0xe6e3c5);
+static const Colour screen_bg = RGB(0x292d29);
+static Colour art_frame = RGB(0x8e8563), art_fill = RGB(0x6e684d), pad_frame = RGB(0xb7a97b), pad_fill = RGB(0xe6e3c5);
+
+// [Dual Screen] PanelColor: the panels' fill, a preset or RRGGBB. MHXX keeps its sampled colours; any other colour shades
+// the frames and the Hunter Arts panels from the fill (a light fill: darker frames and arts, as MHXX's; a dark one: lighter
+// frames). Returns whether the colours changed since the last call (the panels are then redrawn).
+static bool update_palette(void) {
+    static char last[sizeof g_config.bottom_panel_colour] = "\x01";
+    const char *v = g_config.bottom_panel_colour;
+    if (!strcmp(last, v)) return false;
+    snprintf(last, sizeof last, "%s", v);
+    static const struct { const char *name; uint32_t rgb; } presets[] = {
+        {"Stone", 0x8c897e}, {"Slate", 0x3a4552}, {"Dark", 0x2e302c}, {"Black", 0x000000}};
+    if (!v[0] || !strcasecmp(v, "MHXX")) {
+        art_frame = (Colour)RGB(0x8e8563), art_fill = (Colour)RGB(0x6e684d), pad_frame = (Colour)RGB(0xb7a97b),
+        pad_fill = (Colour)RGB(0xe6e3c5);
+        return true;
+    }
+    uint32_t rgb = 0;
+    bool found = false;
+    for (size_t i = 0; i < sizeof presets / sizeof presets[0]; i++)
+        if (!strcasecmp(v, presets[i].name)) rgb = presets[i].rgb, found = true;
+    if (!found) {
+        char *end;
+        unsigned long h = strtoul(v, &end, 16);
+        if (strlen(v) != 6 || *end) {
+            LOG("[bottom-hud] PanelColor %s: not a preset or RRGGBB, MHXX's used\n", v);
+            art_frame = (Colour)RGB(0x8e8563), art_fill = (Colour)RGB(0x6e684d), pad_frame = (Colour)RGB(0xb7a97b),
+            pad_fill = (Colour)RGB(0xe6e3c5);
+            return true;
+        }
+        rgb = (uint32_t)h;
+    }
+    Colour f = RGB(rgb);
+    float lum = 0.3f * f.r + 0.59f * f.g + 0.11f * f.b;
+    #define SCALE(c, k) ((Colour){fminf((c).r * (k), 1.0f), fminf((c).g * (k), 1.0f), fminf((c).b * (k), 1.0f)})
+    #define TOWARD_WHITE(c, k) ((Colour){(c).r + (1.0f - (c).r) * (k), (c).g + (1.0f - (c).g) * (k), (c).b + (1.0f - (c).b) * (k)})
+    pad_fill = f;
+    if (lum >= 0.5f) pad_frame = SCALE(f, 0.78f), art_fill = SCALE(f, 0.48f), art_frame = SCALE(f, 0.62f);
+    else pad_frame = TOWARD_WHITE(f, 0.22f), art_fill = SCALE(f, 0.8f), art_frame = TOWARD_WHITE(f, 0.18f);
+    #undef SCALE
+    #undef TOWARD_WHITE
+    return true;
+}
 
 // [Dual Screen] Background: MHXX's dark grey under the panels, or black (an OLED panel's pixels off). With the wallpaper
 // the background is left transparent (alpha 0) and the panel thread puts the wallpaper there (second_display.c).
@@ -526,6 +569,7 @@ static void draw_panel(VkCommandBuffer cb, int p) {
 // changed. After that a panel is redrawn only in a frame whose HUD draws it (bottom_hud_flush), and between those
 // keeps its last picture: through an area change, the full map, a cutscene's cut, where the game leaves pieces out.
 static void draw_panels(VkCommandBuffer cb) {
+    update_palette();
     // (the whole panel, not only the 3DS picture: a bottom screen that isn't 4:3 had black bars round it)
     fill_alpha(cb, 0, 0, (float)img_w, (float)img_h, background(), background_alpha());
     for (int p = 0; p < nplaced; p++) draw_panel(cb, p);
@@ -562,6 +606,7 @@ void bottom_hud_empty_picture(uint32_t *px, uint32_t w, uint32_t h, bool panels)
     if (nplaced < 0) place_panels(g_config.bottom_panels[0] ? g_config.bottom_panels : BOTTOM_PANELS_DEFAULT);
     float s, ox, oy;
     screen_fit(w, h, &s, &ox, &oy);
+    update_palette();
     uint32_t a = background_alpha() > 0 ? 0xff : 0;
     cpu_fill_alpha(px, w, h, 0, 0, (float)w, (float)h, background(), a);  // (the whole panel, as draw_panels)
     if (!panels) return;  // (out of a quest: the background alone, so it shows the bottom screen is on)
@@ -828,7 +873,7 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
     if (!ensure_images(color, ncolor, depth) || !ensure_slots()) return false;
     vk_full_barrier(cb);
     static int last_bg = -1;
-    if (panels_new || last_bg != (int)g_config.bottom_background) need_full = true;
+    if (panels_new || last_bg != (int)g_config.bottom_background || update_palette()) need_full = true;
     panels_new = false, last_bg = (int)g_config.bottom_background;
     if (first) cleared_frame = g_present_count;
     bool full = need_full || (!custom_layout && first);  // (a stock layout: the whole picture each frame, as upstream)

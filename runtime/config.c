@@ -180,6 +180,7 @@
     .bottom_panels = BOTTOM_PANELS_DEFAULT,                                                         \
     .bottom_background = BOTTOM_BG_DARK,                                                            \
     .bottom_wallpaper = "",                                                                         \
+    .bottom_panel_colour = "MHXX",                                                                         \
     .bottom_window = BOTTOM_WINDOW_FULL,                                                            \
 
 Config g_config = {CONFIG_DEFAULT_VALUES};
@@ -834,6 +835,11 @@ static const char DEFAULT_INI[] =
     "; Default: Dark\n"
     "Background = Dark\n"
     "\n"
+    "; The panels' colour: MHXX (its cream panels), Stone (grey), Slate (dark blue-grey), Dark, Black, or a colour of\n"
+    "; your own as 6 hex digits RRGGBB (no #), e.g. 2e302c. Frames and the Hunter Arts panels are shaded from it.\n"
+    "; Default: MHXX\n"
+    "PanelColor = MHXX\n"
+    "\n"
     "; The wallpaper: a 24-bit BMP you put in the wallpapers folder (beside the game; Android: in the app's files), scaled\n"
     "; to cover the screen.\n"
     "; Empty: each BMP of the folder in turn, 30 seconds each\n"
@@ -970,6 +976,7 @@ static bool parse_aspect(const char *v, float *out) {
 #define ERR_BACKUP_FOLDER "Invalid backup folder (one line, no ';' or '#')."
 #define ERR_GAME_FOLDER "Invalid game files folder (one line, no ';' or '#')."
 #define ERR_PANELS "Invalid bottom screen panel list (one line, no ';' or '#')."
+#define ERR_PANEL_COLOUR "Invalid panel colour (MHXX, Stone, Slate, Dark, Black, or 6 hex digits like 2e302c)."
 #define ERR_WALLPAPER "Invalid wallpaper file name (one line, no ';' or '#')."
 #define ERR_HP "HP factors must be 0.5-10."
 #define ERR_VILLAGE "Invalid village HP or quest override count."
@@ -1081,6 +1088,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Dual Screen", "SecondDisplay", second_display, false),
     {"Dual Screen", "Panels", SET_TEXT, F(bottom_panels), sizeof g_config.bottom_panels, 0, 0, NULL, NULL, false, ERR_PANELS},
     {"Dual Screen", "Background", SET_CHOICE, F(bottom_background), 0, 0, 0, "Wallpaper,Dark,Black", NULL, false, ERR_MISC},
+    {"Dual Screen", "PanelColor", SET_TEXT, F(bottom_panel_colour), sizeof g_config.bottom_panel_colour, 0, 0, NULL, NULL, false, ERR_PANEL_COLOUR},
     {"Dual Screen", "Wallpaper", SET_TEXT, F(bottom_wallpaper), sizeof g_config.bottom_wallpaper, 0, 0, NULL, NULL, false, ERR_WALLPAPER},
     {"Dual Screen", "Window", SET_CHOICE, F(bottom_window), 0, 0, 0, "FullScreen,Windowed|Window", NULL, false, ERR_MISC},
     ON_OFF("Dual Screen", "SwapScreens", swap_screens, false),
