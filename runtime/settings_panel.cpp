@@ -2743,7 +2743,10 @@ void dual_screen_rows(std::vector<Row> &r) {
             ini("PanelColor"));
         r.back().help = tr("Your own colour: set PanelColor in mhgurecomp.ini to 6 hex digits RRGGBB, e.g. 2e302c.");
     }
-    add_bool(r, "dual.panel_borders", "Bottom screen panel borders", &c.bottom_panel_borders, ini("PanelBorders"));
+    add_choice(
+        r, "dual.panel_borders", "Bottom screen panel borders", c.bottom_panel_borders, {tr("Off"), tr("Simple"), tr("MHXX")},
+        [](int v) { s.draft.bottom_panel_borders = v; }, ini("PanelBorders"));
+    r.back().help = tr("MHXX: its frames and wood board, from panels/mhxx.bmp in the app's files, made from your own copy of MHXX. Without it, Simple.");
 }
 #endif
 std::vector<Row> main_rows() {

@@ -186,7 +186,7 @@ typedef struct {
     char bottom_panels[256];  // [Dual Screen] Panels: the bottom screen's panels and their cells (bottom_hud.c)
     int bottom_background;    // [Dual Screen] Background: BOTTOM_BG_*, under the panels
     char bottom_wallpaper[64]; // [Dual Screen] Wallpaper: a BMP in the wallpapers folder, "" each in turn
-    int bottom_panel_borders; // [Dual Screen] PanelBorders: the panels' frames drawn (off: the fill alone)
+    int bottom_panel_borders; // [Dual Screen] PanelBorders: BORDERS_* (off: the fill alone)
     char bottom_panel_colour[16]; // [Dual Screen] PanelColor: the panels' colour, a preset name or RRGGBB (bottom_hud.c)
     int bottom_window;        // [Dual Screen] Window (PC): BOTTOM_WINDOW_*, how the bottom screen's window shows
     int swap_screens;         // [Dual Screen] SwapScreens (Android): the game on the second display, the bottom screen on the game's
@@ -198,6 +198,8 @@ typedef struct {
 #define MHGU_DUAL_SCREEN 1
 #endif
 enum { BOTTOM_BG_WALLPAPER, BOTTOM_BG_DARK, BOTTOM_BG_BLACK };
+// (MHXX: its own frames and wood board, from a file of its art you supply (panels/mhxx.bmp); without it, as SIMPLE)
+enum { BORDERS_OFF, BORDERS_SIMPLE, BORDERS_MHXX };
 // (FULL: filling the first monitor the game isn't on, never taking the focus, for a touch screen or a handheld's second
 // panel; WINDOWED: an ordinary window to move and size on any monitor, F11 on it for full screen there)
 enum { BOTTOM_WINDOW_FULL, BOTTOM_WINDOW_WINDOWED };

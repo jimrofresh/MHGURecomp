@@ -121,12 +121,59 @@ const uint32_t *second_display_wallpaper(uint32_t w, uint32_t h, bool *changed) 
     return nwallpapers ? wallpapers[shown] : NULL;
 }
 
+// ---- [Dual Screen] PanelBorders = MHXX: its art (panels/mhxx.bmp, made from the player's own copy of MHXX: the
+// layout in bottom_hud.c), loaded when the setting turns to MHXX, and its board and frames at the picture's size
+#define MHXX_ART_W 320
+#define MHXX_ART_H 232
+static uint32_t *mhxx_art;
+static const uint32_t *mhxx_picture(uint32_t w, uint32_t h) {
+    static int mode = -1;
+    static uint32_t *ov, ow, oh, gen;
+    if (mode != g_config.bottom_panel_borders) {
+        mode = g_config.bottom_panel_borders;
+        free(mhxx_art), mhxx_art = NULL;
+        free(ov), ov = NULL;
+        if (mode == BORDERS_MHXX) {
+            char path[320], cwd[256];
+            if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+            snprintf(path, sizeof path, "%s%spanels/mhxx.bmp", cwd, cwd[0] ? "/" : "");  // (absolute: load_wallpaper)
+            SDL_Surface *bmp = SDL_LoadBMP(path);
+            SDL_Surface *img = bmp ? SDL_ConvertSurface(bmp, SDL_PIXELFORMAT_RGBA32) : NULL;
+            if (bmp) SDL_DestroySurface(bmp);
+            if (!img) SD_LOG("no MHXX panel art (%s): %s; the panels as Simple\n", path, SDL_GetError());
+            else if (img->w != MHXX_ART_W || img->h != MHXX_ART_H) SD_LOG("%s is %dx%d, not %dx%d: not used\n", path, img->w, img->h, MHXX_ART_W, MHXX_ART_H);
+            else if ((mhxx_art = malloc(MHXX_ART_W * MHXX_ART_H * 4)))
+                for (int y = 0; y < MHXX_ART_H; y++)
+                    memcpy(mhxx_art + y * MHXX_ART_W, (const uint8_t *)img->pixels + (size_t)img->pitch * y, MHXX_ART_W * 4);
+            if (img) SDL_DestroySurface(img);
+            if (mhxx_art) SD_LOG("MHXX panel art %s\n", path);
+        }
+        bottom_hud_set_mhxx_art(mhxx_art != NULL);
+    }
+    if (!mhxx_art) return NULL;
+    if (!ov || ow != w || oh != h || gen != bottom_hud_layout_gen()) {
+        free(ov);
+        ov = malloc((size_t)w * h * 4), ow = w, oh = h, gen = bottom_hud_layout_gen();
+        if (ov) bottom_hud_mhxx_picture(ov, w, h, mhxx_art, MHXX_ART_W);
+    }
+    return ov;
+}
+
+static bool near_colour(uint32_t a, uint32_t b) {
+    for (int i = 0; i < 24; i += 8) {
+        int d = (int)(a >> i & 0xff) - (int)(b >> i & 0xff);
+        if (d < -3 || d > 3) return false;
+    }
+    return true;
+}
+
 // ---- the picture
 typedef struct {
     uint32_t *frame, w, h;
     const uint32_t *wallpaper;
     bool quest;  // (a quest picture: its panels kept, the wallpaper round them; else all wallpaper)
     bool done;  // (the frame was written: the picture was of the frame's size)
+    const uint32_t *mhxx;  // (PanelBorders = MHXX: its board and frames, over a quest picture: mhxx_picture)
 } Copy;
 
 // The game's bottom picture (RGBA8, w x h: bottom_hud.c) into the frame, opaque, with the wallpaper round the panels.
@@ -134,17 +181,25 @@ static void hud_copy(const uint32_t *rgba, uint32_t w, uint32_t h, void *ctx) {
     Copy *c = ctx;
     if (w != c->w || h != c->h) return;  // (made before the panel's last resize: the next one fits)
     c->done = true;
+    const uint32_t *ov = c->quest ? c->mhxx : NULL;
+    uint32_t pad = 0, art = 0;
+    if (ov) bottom_hud_fills(&pad, &art);
     for (uint32_t v = 0; v < h; v++)
         for (uint32_t u = 0; u < w; u++) {
             uint32_t p = rgba[v * w + u];
             if (c->wallpaper && (!c->quest || !bottom_hud_covers(u, v, w, h))) p = c->wallpaper[v * w + u];
+            if (ov) {  // (the board everywhere on the grid; a frame only where the game left the box's fill)
+                uint32_t o = ov[v * w + u], k = o & 0xff000000u;
+                if (k == MHXX_ALWAYS || (k == MHXX_ON_FILL && near_colour(p, pad)) || (k == MHXX_ON_ART_FILL && near_colour(p, art)))
+                    p = o;
+            }
             c->frame[v * w + u] = 0xff000000u | p;
         }
 }
 
 bool second_display_compose(uint32_t *frame, uint32_t w, uint32_t h, SecondDisplayState *st) {
     bool had_hud = st->hud_seq != 0, changed;
-    Copy c = {frame, w, h, second_display_wallpaper(w, h, &changed), true, false};
+    Copy c = {frame, w, h, second_display_wallpaper(w, h, &changed), true, false, mhxx_picture(w, h)};
     if (changed) st->empty_shown = false;
     if (bottom_hud_take(hud_copy, &c, &st->hud_seq) && c.done) {
         if (!had_hud) SD_LOG("showing the game's bottom picture\n");

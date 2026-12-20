@@ -64,6 +64,16 @@ bool bottom_hud_stale(void);
 // Panel thread: the bottom screen's background, with the panels empty on it when panels is set, into an RGBA picture of
 // w x h (upright), on the CPU.
 void bottom_hud_empty_picture(uint32_t *px, uint32_t w, uint32_t h, bool panels);
+// Panel thread, [Dual Screen] PanelBorders = MHXX: whether its art loaded (without it the panels are drawn as Simple); a
+// count that changes when the panels are placed again; the boxes' fill colours as the picture has them; MHXX's board and
+// frames into ov (w x h), each pixel's alpha one of these: how it goes over the game's picture (second_display.c).
+#define MHXX_ALWAYS 0xff000000u
+#define MHXX_ON_FILL 0x80000000u
+#define MHXX_ON_ART_FILL 0x40000000u
+void bottom_hud_set_mhxx_art(bool loaded);
+uint32_t bottom_hud_layout_gen(void);
+void bottom_hud_fills(uint32_t *pad, uint32_t *art);
+void bottom_hud_mhxx_picture(uint32_t *ov, uint32_t w, uint32_t h, const uint32_t *art, uint32_t aw);
 // The panel's picture size (bottom_hud_set_size's), 0 before the first.
 void bottom_hud_size(uint32_t *w, uint32_t *h);
 // Test mode (MHGU_BOTTOM_HUD_TEST): on without a panel; false when the variable is not set.

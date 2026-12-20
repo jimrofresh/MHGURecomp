@@ -841,7 +841,9 @@ static const char DEFAULT_INI[] =
     "; Default: MHXX\n"
     "PanelColor = MHXX\n"
     "\n"
-    "; The panels' borders (their frames, in a shade of PanelColor). Off: each panel is its fill colour alone\n"
+    "; The panels' borders. On: plain frames in a shade of PanelColor. Off: each panel is its fill colour alone.\n"
+    "; MHXX: MHXX's own frames on its wood board, from panels/mhxx.bmp (beside the game; Android: in the app's files),\n"
+    "; a file you make from your own copy of MHXX; without it, as On\n"
     "; Default: On\n"
     "PanelBorders = On\n"
     "\n"
@@ -1093,7 +1095,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Dual Screen", "SecondDisplay", second_display, false),
     {"Dual Screen", "Panels", SET_TEXT, F(bottom_panels), sizeof g_config.bottom_panels, 0, 0, NULL, NULL, false, ERR_PANELS},
     {"Dual Screen", "Background", SET_CHOICE, F(bottom_background), 0, 0, 0, "Wallpaper,Dark,Black", NULL, false, ERR_MISC},
-    ON_OFF("Dual Screen", "PanelBorders", bottom_panel_borders, false),
+    {"Dual Screen", "PanelBorders", SET_CHOICE, F(bottom_panel_borders), 0, 0, 0, "Off|0|False|No,On|Simple|1|True|Yes,MHXX", NULL, false, ERR_MISC},
     {"Dual Screen", "PanelColor", SET_TEXT, F(bottom_panel_colour), sizeof g_config.bottom_panel_colour, 0, 0, NULL, NULL, false, ERR_PANEL_COLOUR},
     {"Dual Screen", "Wallpaper", SET_TEXT, F(bottom_wallpaper), sizeof g_config.bottom_wallpaper, 0, 0, NULL, NULL, false, ERR_WALLPAPER},
     {"Dual Screen", "Window", SET_CHOICE, F(bottom_window), 0, 0, 0, "FullScreen,Windowed|Window", NULL, false, ERR_MISC},

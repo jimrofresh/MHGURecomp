@@ -111,9 +111,11 @@ static bool overlaps(const Placed *a, const Placed *b) {
 static uint64_t panel_frame[MAX_PLACED];  // (the frame each placed panel was last redrawn in: bottom_hud_flush)
 static bool panels_new;  // (placed again: the picture starts over)
 static bool custom_layout;  // (a custom panel placed: CUSTOM)
+static _Atomic unsigned layout_gen;  // (counts placements: the panel thread's MHXX picture follows it)
 static void place_panels(const char *list) {
     nplaced = 0;
     panels_new = true;
+    atomic_fetch_add(&layout_gen, 1);
     snprintf(placed_from, sizeof placed_from, "%s", g_config.bottom_panels);
     char buf[256];
     snprintf(buf, sizeof buf, "%s", list);
@@ -520,18 +522,27 @@ static void set_palette(const char *v) {
     #undef SCALE
     #undef TOWARD_WHITE
 }
-// ([Dual Screen] PanelBorders off: the frames in the fill's colour, the panels plain.) Returns whether the colours changed
-// since the last call (the panels are then redrawn).
+// [Dual Screen] PanelBorders as drawn: MHXX only on a custom layout and with its art loaded (the panel thread's
+// bottom_hud_set_mhxx_art), else Simple.
+static _Atomic bool mhxx_art;
+void bottom_hud_set_mhxx_art(bool loaded) { atomic_store(&mhxx_art, loaded); }
+static int borders(void) {
+    int b = g_config.bottom_panel_borders;
+    return b == BORDERS_MHXX && !(custom_layout && atomic_load(&mhxx_art)) ? BORDERS_SIMPLE : b;
+}
+
+// ([Dual Screen] PanelBorders off: the frames in the fill's colour, the panels plain. MHXX: the same, its frames go on top
+// on the panel thread.) Returns whether the colours changed since the last call (the panels are then redrawn).
 static bool update_palette(void) {
     static char last[sizeof g_config.bottom_panel_colour] = "\x01";
     static int last_borders = -1;
     const char *v = g_config.bottom_panel_colour;
-    if (!strcmp(last, v) && last_borders == g_config.bottom_panel_borders) return false;
+    if (!strcmp(last, v) && last_borders == borders()) return false;
     snprintf(last, sizeof last, "%s", v);
-    last_borders = g_config.bottom_panel_borders;
+    last_borders = borders();
     set_palette(v);
     dpad_cross = pad_frame;  // (the D-pad's cross: in the frames' colour, borders or not)
-    if (!last_borders) pad_frame = pad_fill, art_frame = art_fill;
+    if (last_borders != BORDERS_SIMPLE) pad_frame = pad_fill, art_frame = art_fill;
     return true;
 }
 
@@ -568,7 +579,7 @@ static void draw_panel(VkCommandBuffer cb, int p) {
         float b = 2.0f * s;
         // (the box one pixel short of the next cell: the gap between frames, as MHXX's bottom screen. PanelBorders off: to
         // the cell's edge, the panels one surface with no line of background between them)
-        float gap = g_config.bottom_panel_borders ? s : 0.0f;
+        float gap = borders() ? s : 0.0f;
         x0 = ox + r[0] * s, y0 = oy + r[1] * s, x1 = ox + r[2] * s - gap, y1 = oy + r[3] * s - gap;
         fill(cb, x0, y0, x1, y1, k->dark ? art_frame : pad_frame);
         fill(cb, x0 + b, y0 + b, x1 - b, y1 - b, k->dark ? art_fill : pad_fill);
@@ -639,12 +650,95 @@ void bottom_hud_empty_picture(uint32_t *px, uint32_t w, uint32_t h, bool panels)
         for (int i = 0; i < panel_boxes(p); i++) {
             float r[4];
             box_rect(p, i, r);
-            float gap = g_config.bottom_panel_borders ? s : 0.0f;
+            float gap = borders() ? s : 0.0f;
             float x0 = ox + r[0] * s, y0 = oy + r[1] * s, x1 = ox + r[2] * s - gap, y1 = oy + r[3] * s - gap, b = 2.0f * s;
             cpu_fill(px, w, h, x0, y0, x1, y1, k->dark ? art_frame : pad_frame);
             cpu_fill(px, w, h, x0 + b, y0 + b, x1 - b, y1 - b, k->dark ? art_fill : pad_fill);
         }
     }
+}
+
+// ---- [Dual Screen] PanelBorders = MHXX, on the panel thread: MHXX's wood board under the panels and its frames round
+// each box, from its art (panels/mhxx.bmp, RGBA, aw wide: second_display.c), into ov (w x h). Each pixel's alpha says
+// how it goes over the game's picture: MHXX_ALWAYS (the board), MHXX_ON_FILL / MHXX_ON_ART_FILL (a frame: only where
+// the picture shows the box's own fill, so whatever the game draws there stays on top), 0 (the game's picture).
+// The art: MHXX's frame corner (its top right, 15x15) at 0,0 and its top edge (30x15) at 16,0, their outside up (and
+// right); the board (320x216, a 4x3 grid of 80x72 cells) at 0,16.
+#define MHXX_FRAME 0.58f  // (MHXX's frames at this size, the gaps between panels as wide across as down)
+uint32_t bottom_hud_layout_gen(void) { return atomic_load(&layout_gen); }
+static uint32_t pack(Colour c) {
+    return 0xffu << 24 | (uint32_t)lroundf(c.b * 255.0f) << 16 | (uint32_t)lroundf(c.g * 255.0f) << 8 | (uint32_t)lroundf(c.r * 255.0f);
+}
+void bottom_hud_fills(uint32_t *pad, uint32_t *art) { *pad = pack(pad_fill), *art = pack(art_fill); }
+
+void bottom_hud_mhxx_picture(uint32_t *ov, uint32_t w, uint32_t h, const uint32_t *art, uint32_t aw) {
+    memset(ov, 0, (size_t)w * h * 4);
+    if (nplaced < 0) place_panels(g_config.bottom_panels[0] ? g_config.bottom_panels : BOTTOM_PANELS_DEFAULT);
+    float s, ox, oy;
+    screen_fit(w, h, &s, &ox, &oy);
+    int rows = grid_rows(w, h);
+    #define BOARD(x, y) art[(size_t)(16 + (y)) * aw + (x)]
+    // (the board on the 3DS's grid, one texel a unit: plain wood from inside MHXX's first cell to the panel's edges, its
+    // line (2 texels and an edge each side) at each cell boundary, its diamond stud where the lines cross, half of one at
+    // the grid's edges: the lines and studs within the grid and a texel round it, as MHXX's board ends there)
+    int gx0 = (int)floorf(-ox / s) - 1, gy0 = (int)floorf(-oy / s) - 1;
+    int bw = (int)ceilf((float)w / s) + 3, bh = (int)ceilf((float)h / s) + 3;
+    int lx0 = cell_x[0] - 2 - gx0, ly0 = cell_y[0] - 2 - gy0, lx1 = cell_x[4] + 1 - gx0, ly1 = cell_y[rows] + 1 - gy0;
+    uint32_t *b = malloc((size_t)bw * bh * 4);
+    if (!b) return;
+    #define IN_GRID(x, y) ((x) >= lx0 && (x) < lx1 && (y) >= ly0 && (y) < ly1)
+    for (int y = 0; y < bh; y++)
+        for (int x = 0; x < bw; x++) b[y * bw + x] = BOARD(4 + x % 72, 4 + y % 64);
+    for (int i = 0; i <= 4; i++)
+        for (int y = ly0, X = cell_x[i] - gx0 - 1; y < ly1; y++)
+            for (int d = -2; d <= 1; d++)
+                if (IN_GRID(X + d, y)) b[y * bw + X + d] = BOARD(80 + d, 30);
+    for (int i = 0; i <= rows; i++)
+        for (int x = lx0, Y = cell_y[i] - gy0 - 1; x < lx1; x++)
+            for (int d = -2; d <= 1; d++)
+                if (IN_GRID(x, Y + d)) b[(Y + d) * bw + x] = BOARD(40, 72 + d);
+    for (int i = 0; i <= 4; i++)
+        for (int j = 0; j <= rows; j++)
+            for (int dy = -6, X = cell_x[i] - gx0 - 1, Y = cell_y[j] - gy0 - 1; dy <= 6; dy++)
+                for (int dx = -7; dx <= 7; dx++) {
+                    uint32_t c = BOARD(80 + dx, 72 + dy);
+                    if ((c & 0xff) < 170 && IN_GRID(X + dx, Y + dy)) b[(Y + dy) * bw + X + dx] = c;
+                }
+    #undef IN_GRID
+    for (uint32_t v = 0; v < h; v++)
+        for (uint32_t u = 0; u < w; u++) {
+            int x = (int)floorf(((float)u + 0.5f - ox) / s) - gx0, y = (int)floorf(((float)v + 0.5f - oy) / s) - gy0;
+            if (x >= 0 && x < bw && y >= 0 && y < bh) ov[v * w + u] = (b[y * bw + x] & 0xffffffu) | MHXX_ALWAYS;
+        }
+    // (each box: its fill to the game's picture, its frame's 15 texels at each edge to MHXX's frame)
+    float t = MHXX_FRAME * s;
+    for (int p = 0; p < nplaced; p++) {
+        if (!shown(p, w, h)) continue;
+        uint32_t on = kinds[placed[p].kind].dark ? MHXX_ON_ART_FILL : MHXX_ON_FILL;
+        for (int i = 0; i < panel_boxes(p); i++) {
+            float r[4];
+            box_rect(p, i, r);
+            float x0 = ox + r[0] * s, y0 = oy + r[1] * s, x1 = ox + r[2] * s - s, y1 = oy + r[3] * s - s;
+            long u0 = lroundf(x0), v0 = lroundf(y0), u1 = lroundf(x1), v1 = lroundf(y1);
+            for (long v = v0 < 0 ? 0 : v0; v < v1 && v < (long)h; v++)
+                for (long u = u0 < 0 ? 0 : u0; u < u1 && u < (long)w; u++) {
+                    int dl = (int)(((float)(u - u0) + 0.5f) / t), dr = (int)(((float)(u1 - u) - 0.5f) / t);
+                    int dt = (int)(((float)(v - v0) + 0.5f) / t), db = (int)(((float)(v1 - v) - 0.5f) / t);
+                    int dx = dl < dr ? dl : dr, dy = dt < db ? dt : db;
+                    uint32_t c, *o = &ov[v * w + u];
+                    if (dx < 15 && dy < 15) c = art[(size_t)dy * aw + 14 - dx];  // (a corner)
+                    else if (dy < 15) c = art[(size_t)dy * aw + 16 + dl % 30];  // (the top or bottom)
+                    else if (dx < 15) c = art[(size_t)dx * aw + 16 + dt % 30];  // (a side: the top edge turned)
+                    else { *o = 0; continue; }
+                    uint32_t cr = c & 0xff, cg = c >> 8 & 0xff, cb = c >> 16 & 0xff;
+                    if (c >> 24 < 0x80) continue;  // (outside the frame's rounded corner: the board)
+                    if (cr > 215 && cg > 215 && cb > 180) *o = 0;  // (the frame's own cream inside: the box's fill)
+                    else *o = (c & 0xffffffu) | on;
+                }
+        }
+    }
+    #undef BOARD
+    free(b);
 }
 
 // ---- flush: the panels, the recorded draws, then the copy
