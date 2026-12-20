@@ -992,10 +992,16 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
             if (draws[i].group / 3 == p) m |= 1 << draws[i].group % 3;
         // (more arts at once; fewer only once they've held 30 frames, so a row the game skips for a moment (a gauge
         // flashing) doesn't make the panel jump)
+        // (but at a quest's start, the panel's first pieces after a second or more without them: the rows drawn at once.
+        // Waiting there showed the arts in the rows of the last count (3 before the first quest) for half a second, then
+        // moved them: the panel seemed to come in late)
         static int fewer_mask[MAX_PLACED], fewer_frames[MAX_PLACED];
+        static uint64_t seen_frame[MAX_PLACED];
+        bool fresh = m && g_present_count > seen_frame[p] + 60;
+        if (m) seen_frame[p] = g_present_count;
         int now = atomic_load(&art_mask[p]);
         if (!m || m == now) { fewer_frames[p] = 0; continue; }
-        if ((m & now) == now) fewer_frames[p] = 0;
+        if (fresh || (m & now) == now) fewer_frames[p] = 0;
         else if (m != fewer_mask[p]) { fewer_mask[p] = m, fewer_frames[p] = 1; continue; }
         else if (++fewer_frames[p] < 30) continue;
         {
