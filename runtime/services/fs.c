@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -14,6 +15,7 @@
 #include "../ipc.h"
 #include "../kernel.h"
 #include "../mods.h"
+#include "../platform.h"
 #include "../romfs.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
@@ -288,15 +290,19 @@ static bool has_ext(const char *name, const char *ext) {
 }
 
 // Copies src over dst in place (dst opened for writing, so a symlink is followed) and flushes it.
+static bool copy_with(const char *src, const char *dst, char *buf, size_t bufsize);
 static bool copy_over(const char *src, const char *dst) {
+    static char buf[1 << 20];  // (the service thread's: save_backup's thread has its own)
+    return copy_with(src, dst, buf, sizeof buf);
+}
+static bool copy_with(const char *src, const char *dst, char *buf, size_t bufsize) {
     int in = open(src, O_RDONLY | O_BINARY);
     if (in < 0) return false;
     int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0644);
     if (out < 0) { close(in); return false; }
-    static char buf[1 << 20];
     bool ok = true;
     for (int64_t off = 0;;) {
-        ssize_t n = pread_full(in, buf, sizeof buf, off);
+        ssize_t n = pread_full(in, buf, bufsize, off);
         if (n < 0) { ok = false; break; }
         if (n == 0) break;
         if (!pwrite_full(out, buf, (size_t)n, off)) { ok = false; break; }
@@ -477,6 +483,7 @@ static int list_backups(const char *root, char **names, int max) {
     return n;
 }
 
+static char *backup_buf;  // (save_backup's copies: its own thread, its own buffer)
 static void save_backup(const char *save) {
     int keep = config_live_save_backups();
     char path[1300];
@@ -502,7 +509,7 @@ static void save_backup(const char *save) {
         snprintf(src, sizeof src, "%s/%s", save, save_files[i]);
         snprintf(dst, sizeof dst, "%s/%s", part, save_files[i]);
         if (stat(src, &st)) continue;
-        if (!(ok = copy_over(src, dst))) LOG("[fs] save backup: copying %s: %s\n", src, strerror(errno));
+        if (!(ok = copy_with(src, dst, backup_buf, 1 << 20))) LOG("[fs] save backup: copying %s: %s\n", src, strerror(errno));
     }
     // (the same save's first step: this run's last backup, made a moment ago, and still the newest)
     static char step[64];
@@ -536,6 +543,68 @@ static void save_backup(const char *save) {
         }
         free(names[i]);
     }
+}
+
+// The backup of a save just committed, on a thread of its own, and BACKUP_DELAY_S after the save: two copies of the
+// ~5 MB save, each flushed to storage, held the game for about a second at each save on Android's shared storage.
+// On its own thread at once it still froze the quest's loading screen as long (2026-12-20, sampled): the game saves
+// as a quest begins, and the copies' writes held up the game's loader reading the quest's archives from the same
+// storage, which the game waits for. A save a moment later (a commit while the backup still waits) takes its place,
+// as the newer one; a commit while the copies are being made waits for them, so a backup is always of one whole save
+// and never of files as they are rewritten.
+#define BACKUP_DELAY_S 10
+static pthread_mutex_t backup_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t backup_cv = PTHREAD_COND_INITIALIZER;
+static bool backup_thread, backup_copying, backup_cancel;  // (a thread running; making its copies; told to stop waiting)
+static char backup_dir[1100];
+static void *backup_main(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&backup_mu);
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += BACKUP_DELAY_S;
+    while (!backup_cancel && pthread_cond_timedwait(&backup_cv, &backup_mu, &until) == 0) {}
+    bool go = !backup_cancel;
+    backup_copying = go;
+    pthread_mutex_unlock(&backup_mu);
+    if (go) {
+        uint64_t t0 = plat_now_ns();
+        if (!backup_buf) backup_buf = malloc(1 << 20);
+        if (backup_buf) save_backup(backup_dir);
+        LOG("[fs] save backup took %.0f ms (its own thread, %d s after the save)\n", (plat_now_ns() - t0) / 1e6, BACKUP_DELAY_S);
+    } else {
+        LOG("[fs] save backup dropped: a newer save came before it began\n");
+    }
+    pthread_mutex_lock(&backup_mu);
+    backup_thread = backup_copying = backup_cancel = false;
+    pthread_cond_broadcast(&backup_cv);
+    pthread_mutex_unlock(&backup_mu);
+    return NULL;
+}
+// (before a commit) A backup still waiting is dropped (the save being committed is newer: it gets one of its own);
+// one making its copies is waited for.
+static void backup_wait(void) {
+    pthread_mutex_lock(&backup_mu);
+    if (backup_thread && !backup_copying) backup_cancel = true, pthread_cond_broadcast(&backup_cv);
+    while (backup_thread) pthread_cond_wait(&backup_cv, &backup_mu);
+    pthread_mutex_unlock(&backup_mu);
+}
+static void backup_start(const char *save) {
+    backup_wait();
+    snprintf(backup_dir, sizeof backup_dir, "%s", save);
+    pthread_t th;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_mutex_lock(&backup_mu);
+    backup_thread = true;
+    pthread_mutex_unlock(&backup_mu);
+    if (pthread_create(&th, &at, backup_main, NULL)) {  // (no thread: made here at once, as before)
+        backup_thread = false;
+        if (!backup_buf) backup_buf = malloc(1 << 20);
+        if (backup_buf) save_backup(save);
+    }
+    pthread_attr_destroy(&at);
 }
 
 static bool is_main_save(const char *root) {
@@ -768,10 +837,17 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 10:  // Commit
         if (fs->journal) {
-            bool changed = fs->npending > 0;
+            bool changed = fs->npending > 0, main_save = changed && is_main_save(fs->root);
             writing(1);
+            // (a commit that rewrites the main save: the last save's backup dropped if still waiting, or finished if
+            // copying, first. Other commits change none of its files and leave a waiting backup as it is)
+            if (main_save) backup_wait();
+            uint64_t t0 = plat_now_ns();
             if (!fs_commit(fs)) resp->result = MAKE_RESULT(2, 4000);
-            else if (changed && is_main_save(fs->root)) save_backup(fs->root);
+            else if (main_save) {
+                LOG("[fs] save committed in %.0f ms\n", (plat_now_ns() - t0) / 1e6);
+                backup_start(fs->root);
+            }
             writing(-1);
         }
         break;
