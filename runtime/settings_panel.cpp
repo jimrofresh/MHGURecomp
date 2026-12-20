@@ -2707,6 +2707,25 @@ void dual_screen_rows(std::vector<Row> &r) {
     add_choice(
         r, "dual.background", "Bottom screen background", c.bottom_background, {tr("Wallpaper"), tr("Dark"), tr("Black (OLED: off)")},
         [](int v) { s.draft.bottom_background = v; }, ini("Background"));
+    // (the wallpaper picker right under the background it belongs to, then the panels' look)
+    if (c.bottom_background == BOTTOM_BG_WALLPAPER) {
+        std::vector<std::string> files = wallpaper_files();
+        files.insert(files.begin(), "");
+        auto at = std::find(files.begin(), files.end(), std::string(c.bottom_wallpaper));
+        if (at == files.end()) at = files.insert(files.end(), c.bottom_wallpaper);
+        std::vector<std::string> shown;
+        for (const std::string &f : files)
+            shown.push_back(f.empty() ? tr("Change every 30 seconds") : f.size() > 4 ? f.substr(0, f.size() - 4) : f);
+        add_choice(
+            r, "dual.wallpaper", "Bottom screen wallpaper", (int)(at - files.begin()), shown,
+            [files](int v) { SDL_strlcpy(s.draft.bottom_wallpaper, files[(size_t)v].c_str(), sizeof s.draft.bottom_wallpaper); },
+            ini("Wallpaper"));
+#ifdef __ANDROID__
+        r.back().help = tr("Your own pictures: put 24-bit BMP files in the wallpapers folder in the app's files (Files folder above lets you reach it). They are scaled to cover the bottom screen.");
+#else
+        r.back().help = tr("Your own pictures: put 24-bit BMP files in the wallpapers folder beside the game. They are scaled to cover the bottom screen.");
+#endif
+    }
     {
         static const char *const colours[] = {"MHXX", "Stone", "Slate", "Dark", "Black"};
         constexpr int count = (int)(sizeof colours / sizeof colours[0]);
@@ -2725,23 +2744,6 @@ void dual_screen_rows(std::vector<Row> &r) {
         r.back().help = tr("Your own colour: set PanelColor in mhgurecomp.ini to 6 hex digits RRGGBB, e.g. 2e302c.");
     }
     add_bool(r, "dual.panel_borders", "Bottom screen panel borders", &c.bottom_panel_borders, ini("PanelBorders"));
-    if (c.bottom_background != BOTTOM_BG_WALLPAPER) return;
-    std::vector<std::string> files = wallpaper_files();
-    files.insert(files.begin(), "");
-    auto at = std::find(files.begin(), files.end(), std::string(c.bottom_wallpaper));
-    if (at == files.end()) at = files.insert(files.end(), c.bottom_wallpaper);
-    std::vector<std::string> shown;
-    for (const std::string &f : files)
-        shown.push_back(f.empty() ? tr("Change every 30 seconds") : f.size() > 4 ? f.substr(0, f.size() - 4) : f);
-    add_choice(
-        r, "dual.wallpaper", "Bottom screen wallpaper", (int)(at - files.begin()), shown,
-        [files](int v) { SDL_strlcpy(s.draft.bottom_wallpaper, files[(size_t)v].c_str(), sizeof s.draft.bottom_wallpaper); },
-        ini("Wallpaper"));
-#ifdef __ANDROID__
-    r.back().help = tr("Your own pictures: put 24-bit BMP files in the wallpapers folder in the app's files (Files folder above lets you reach it). They are scaled to cover the bottom screen.");
-#else
-    r.back().help = tr("Your own pictures: put 24-bit BMP files in the wallpapers folder beside the game. They are scaled to cover the bottom screen.");
-#endif
 }
 #endif
 std::vector<Row> main_rows() {
