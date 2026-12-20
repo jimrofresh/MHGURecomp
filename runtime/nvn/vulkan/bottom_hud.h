@@ -87,8 +87,19 @@ void bottom_hud_mhxx_picture(uint32_t *ov, uint32_t w, uint32_t h, const uint32_
 // Ownership of the three passes to bottom_hud.c (free()d). under NULL: none, the panel thread lays them as before.
 // Returns the background's number: a picture made on it (bottom_hud_taken_bg, in bottom_hud_take's copy) needs nothing
 // laid over it.
-uint32_t bottom_hud_set_background(uint32_t *under, uint32_t *over, int32_t (*rects)[4], int nrects, uint32_t w, uint32_t h);
+// panels_same: only the wallpaper round the panels changed since the last (they keep what they show).
+uint32_t bottom_hud_set_background(uint32_t *under, uint32_t *over, int32_t (*rects)[4], int nrects, uint32_t w, uint32_t h,
+                                   bool panels_same);
 uint32_t bottom_hud_taken_bg(void);
+// Renderer: the HUD image while the game draws the panels (not stale), *fresh: a HUD pass drew it this frame. False:
+// out of a quest (the panel thread's picture shows).
+bool bottom_hud_gpu_picture(VkImage *img, uint32_t *w, uint32_t *h, bool *fresh);
+// ---- bottom_present.c (Android): the renderer's own swapchain on the bottom screen
+bool bottom_present_wanted(void);  // (on, and not given up: the panel thread hands its pictures over, never draws)
+bool bottom_present_active(void);  // (a swapchain is up: the HUD image isn't copied out for the panel thread)
+void bottom_present_picture(const uint32_t *px, uint32_t w, uint32_t h);  // panel thread: its picture (out of a quest)
+void bottom_present_record(VkCommandBuffer cb);  // device.c frame_end, before its submit
+void bottom_present_present(void);               // after its present
 // Panel thread: is a game picture newer than seq ready for bottom_hud_take?
 bool bottom_hud_ready(uint64_t seq);
 // The panel's picture size (bottom_hud_set_size's), 0 before the first.

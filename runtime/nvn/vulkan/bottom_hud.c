@@ -239,10 +239,13 @@ static bool in_quest(float z, float x, float y) {
 static uint64_t title_bg_frame;
 static _Atomic uint64_t title_frame;
 static _Atomic bool press_art;
+static _Atomic uint64_t loading_frame, results_frame;  // (the frames a loading screen / quest results were seen: note_scene)
 void bottom_hud_set_press_art(bool loaded) { atomic_store(&press_art, loaded); }
 bool bottom_hud_title(void) {
-    uint64_t f = atomic_load(&title_frame);
-    return f && g_present_count <= f + 90;  // (1.5 s: through the prompt's blink)
+    uint64_t f = atomic_load(&title_frame), now = g_present_count;
+    // (1.5 s since the prompt: through its blink; but only while the title's own picture is still drawn: after A, the
+    // bottom screen kept the title that long after the top had moved on)
+    return f && now <= f + 90 && title_bg_frame && now <= title_bg_frame + 2;
 }
 static bool title_prompt(float z, float x, float y) {
     if (z > 107.5f && z < 108.5f && fabsf(x - 640.0f) < 1.0f && fabsf(y - 360.0f) < 1.0f) title_bg_frame = g_present_count;
@@ -257,7 +260,6 @@ static bool title_prompt(float z, float x, float y) {
 // 16:10 rules): the title (title_prompt's picture), a loading screen (its scrolling backdrop: layer 110, two of its rows at
 // y 168 / 433 / 570 in one frame), the quest results (the Time Left bar's ends: layer 99 at x 80 or 1180, y 643), a
 // quest (its clock: in_quest), else the village, hall or a menu.
-static _Atomic uint64_t loading_frame, results_frame;
 static void note_scene(float z, float x, float y) {
     static unsigned rows;
     static uint64_t rows_frame;
@@ -270,13 +272,27 @@ static void note_scene(float z, float x, float y) {
     if (z > 98.5f && z < 99.5f && fabsf(y - 643.0f) < 0.5f && (fabsf(x - 80.0f) < 0.5f || fabsf(x - 1180.0f) < 0.5f))
         atomic_store(&results_frame, g_present_count);
 }
+static int scene_of(void);
 int bottom_hud_scene(void) {
+    static int last = -1;
+    int sc = scene_of();
+    if (sc != last) {
+        static const char *const names[SCENES] = {"title", "loading", "results", "quest", "village"};
+        LOG("[bottom-hud] scene: %s (frame %llu)\n", names[sc], (unsigned long long)g_present_count);
+        last = sc;
+    }
+    return sc;
+}
+static int scene_of(void) {
     uint64_t now = g_present_count;
     #define LATELY(f) ((f) && now <= (f) + 30)  // (half a second: a scene's marks drawn every frame it shows)
-    if (LATELY(title_bg_frame)) return SCENE_TITLE;
-    if (LATELY(atomic_load(&loading_frame))) return SCENE_LOADING;
+    if (title_bg_frame && now <= title_bg_frame + 2) return SCENE_TITLE;  // (gone at once: bottom_hud_title)
+    uint64_t lf = atomic_load(&loading_frame);
+    if (lf && now <= lf + 10) return SCENE_LOADING;  // (a sixth of a second: the half second it kept showed late)
     if (LATELY(atomic_load(&results_frame))) return SCENE_RESULTS;
-    if (LATELY(clock_frame)) return SCENE_QUEST;
+    // (a quest until its clock has been gone as long as the panels keep their picture (bottom_hud_stale): moving between
+    // areas the game leaves the clock out for a second or so, and the scene went to the village and back each time)
+    if (clock_frame && now <= clock_frame + 300) return SCENE_QUEST;
     #undef LATELY
     return SCENE_VILLAGE;
 }
@@ -320,6 +336,7 @@ bool bottom_hud_stale(void) {
     uint64_t f = atomic_load(&last_piece_frame);
     // (5 s at 60 fps: the panels keep their last picture through an area change or a short menu; back in town, or a
     // long menu, the empty panels again)
+    if (f && atomic_load(&loading_frame) > f) return true;  // (a loading screen since: the quest is over, its panels go)
     return f && g_present_count > f + (custom_layout ? 300 : 30);  // (a stock layout: half a second, as upstream)
 }
 
@@ -475,6 +492,7 @@ static bool ensure_images(const VkFormat *color, uint32_t ncolor, VkFormat depth
 static struct { VkBuffer buf; VmaAllocation mem; uint32_t *px, w, h; _Atomic uint64_t seq; uint32_t bg; } slot[SLOTS];
 static uint32_t bg_gen;  // (render thread: the GPU background in the image now, 0 none: copy_out marks each slot with it)
 static bool bg_live;  // (render thread: bg_under / bg_over hold a background of the image's size: bottom_hud_flush)
+static uint64_t flush_frame;  // (render thread: the frame the HUD image was last drawn)
 static _Atomic uint32_t taken_bg;
 static _Atomic int reading = -1;
 static int last_slot;
@@ -1042,18 +1060,19 @@ static void log_extents(const BottomDraw *d, int n) {
 // ---- the panels' background on the GPU (bottom_hud_set_background): with a wallpaper or MHXX's borders the panel thread
 // laid them over every picture, pixel by pixel (5 ms a picture on the Thor, a third of a core at 60). Made once on the
 // panel thread when they change, here they're blits: under before a panel's pieces, over after the pass.
-typedef struct { uint32_t *under, *over, w, h, gen; int32_t (*rects)[4]; int nrects; } BgPack;
+typedef struct { uint32_t *under, *over, w, h, gen; int32_t (*rects)[4]; int nrects; bool panels_same; } BgPack;
 static _Atomic(BgPack *) bg_new;
 static _Atomic uint32_t bg_count;
 static TexBackend bg_under, bg_over;
 static int32_t (*bg_rects)[4];
 static int bg_nrects;
 
-uint32_t bottom_hud_set_background(uint32_t *under, uint32_t *over, int32_t (*rects)[4], int nrects, uint32_t w, uint32_t h) {
+uint32_t bottom_hud_set_background(uint32_t *under, uint32_t *over, int32_t (*rects)[4], int nrects, uint32_t w, uint32_t h,
+                                   bool panels_same) {
     BgPack *p = malloc(sizeof *p);
     if (!p) { free(under), free(over), free(rects); return 0; }
     uint32_t gen = under ? atomic_fetch_add(&bg_count, 1) + 1 : 0;
-    *p = (BgPack){under, over, w, h, gen, rects, nrects};
+    *p = (BgPack){under, over, w, h, gen, rects, nrects, panels_same};
     BgPack *old = atomic_exchange(&bg_new, p);
     if (old) free(old->under), free(old->over), free(old->rects), free(old);
     return gen;
@@ -1073,15 +1092,17 @@ static bool blit_dst_ok(void) {
     return ok;
 }
 
-// A background the panel thread made since the last pass, uploaded (outside the render pass). True: a new one (the
-// picture drawn again on it).
+// A background the panel thread made since the last pass, uploaded (outside the render pass). True: the picture to be
+// drawn again on it, its panels emptied. Not when only the wallpaper round them changed (a scene's, a fade): the panels
+// keep what they show (drawn again, they stayed empty until the game drew them next, the whole of an area change),
+// and the over-rectangles lay the new wallpaper after each pass.
 static bool bg_update(VkCommandBuffer cb) {
     BgPack *p = atomic_exchange(&bg_new, NULL);
     if (!p) {
         if (bg_live && (bg_under.width != img_w || bg_under.height != img_h)) bg_live = false, bg_gen = 0;
         return false;
     }
-    bool was = bg_live;
+    bool was = bg_live, keep = was && p->panels_same;
     bg_live = false, bg_gen = 0;
     if (p->under && p->w == img_w && p->h == img_h && blit_dst_ok()) {
         if (bg_under.width != img_w || bg_under.height != img_h || !bg_under.image) {
@@ -1115,7 +1136,7 @@ static bool bg_update(VkCommandBuffer cb) {
     }
     if (was && !bg_live) LOG("[bottom-hud] the panels' background back on the panel thread\n");
     free(p->under), free(p->over), free(p->rects), free(p);
-    return true;
+    return !(keep && bg_live);
 }
 
 // src's rectangles (x0, y0, x1, y1) blitted 1:1 into the HUD image (any format: a blit converts).
@@ -1187,7 +1208,6 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
     if (!ensure_images(color, ncolor, depth) || !ensure_slots()) return false;
     vk_full_barrier(cb);
     if (bg_update(cb)) need_full = true;
-    if (!custom_layout && bg_live) bg_live = false, bg_gen = 0;  // (a stock layout: its own rectangles, as upstream)
     static int last_bg = -1;
     if (panels_new || last_bg != (int)g_config.bottom_background || update_palette()) need_full = true;
     panels_new = false, last_bg = (int)g_config.bottom_background;
@@ -1289,7 +1309,17 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
     if (bg_live && bg_nrects) bg_blit(cb, bg_over.image, (const int32_t (*)[4])bg_rects, bg_nrects), vk_full_barrier(cb);
     // ([Dual Screen] BottomFrameRate 30: the copy for the panel every other frame only, the panel taking half as many.
     // The image keeps its picture between frames, so the next copy has all of it)
+    flush_frame = g_present_count;
+#ifdef __ANDROID__
+    if (bottom_present_active()) return true;  // (the renderer shows the image itself: nothing to copy out)
+#endif
     if (!g_config.bottom_half_rate || !(g_present_count & 1)) copy_out(cb, seq);
+    return true;
+}
+
+bool bottom_hud_gpu_picture(VkImage *img, uint32_t *w, uint32_t *h, bool *fresh) {
+    if (!natt || !flush_frame || !atomic_load(&last_piece_frame) || bottom_hud_stale()) return false;
+    *img = att[0].b.image, *w = img_w, *h = img_h, *fresh = flush_frame == g_present_count;
     return true;
 }
 

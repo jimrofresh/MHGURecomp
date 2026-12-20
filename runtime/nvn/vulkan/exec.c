@@ -240,6 +240,10 @@ void vk_full_barrier(VkCommandBuffer cb) {
 
 static void guest_copy_new_submission(void);
 
+// A second pair for the next submission (bottom_present.c: the bottom screen's swapchain, beside the window's).
+static VkSemaphore also_wait, also_signal;
+void vk_submit_also(VkSemaphore wait, VkSemaphore signal) { also_wait = wait, also_signal = signal; }
+
 // Submit the pending work (if any). wait / signal: binary semaphores for presentation (may be null).
 void vk_submit_extra(VkSemaphore wait, VkSemaphore signal) {
     vk_end_pass();
@@ -257,22 +261,29 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal) {
     if (g_vk_steps) vk_steps_end_(s->main);
     VK_CHECK(vkEndCommandBuffer(s->main));
     cbs[n++] = s->main;
-    VkSemaphore sig[2] = {g_vk.timeline, signal};
-    uint64_t sig_val[2] = {submit_seq + 1, 0};
-    uint64_t wait_val = 0;
-    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSemaphore sig[3] = {g_vk.timeline}, waits[2];
+    uint64_t sig_val[3] = {submit_seq + 1, 0, 0};
+    uint64_t wait_val[2] = {0, 0};
+    uint32_t nsig = 1, nwait = 0;
+    if (signal) sig[nsig++] = signal;
+    if (also_signal) sig[nsig++] = also_signal;
+    if (wait) waits[nwait++] = wait;
+    if (also_wait) waits[nwait++] = also_wait;
+    also_wait = also_signal = VK_NULL_HANDLE;
+    VkPipelineStageFlags wait_stage[2] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT};
     VkTimelineSemaphoreSubmitInfo ts = {.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
-                                        .waitSemaphoreValueCount = wait ? 1 : 0, .pWaitSemaphoreValues = &wait_val,
-                                        .signalSemaphoreValueCount = signal ? 2 : 1, .pSignalSemaphoreValues = sig_val};
-    VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ts, .waitSemaphoreCount = wait ? 1 : 0,
-                       .pWaitSemaphores = &wait, .pWaitDstStageMask = &wait_stage, .commandBufferCount = n,
-                       .pCommandBuffers = cbs, .signalSemaphoreCount = signal ? 2 : 1, .pSignalSemaphores = sig};
+                                        .waitSemaphoreValueCount = nwait, .pWaitSemaphoreValues = wait_val,
+                                        .signalSemaphoreValueCount = nsig, .pSignalSemaphoreValues = sig_val};
+    VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ts, .waitSemaphoreCount = nwait,
+                       .pWaitSemaphores = waits, .pWaitDstStageMask = wait_stage, .commandBufferCount = n,
+                       .pCommandBuffers = cbs, .signalSemaphoreCount = nsig, .pSignalSemaphores = sig};
     VkFence fence = VK_NULL_HANDLE;
     if (g_vk.fences) {
         fence = seq_fence_take(submit_seq + 1);
         si.pNext = NULL;
-        si.signalSemaphoreCount = signal ? 1 : 0;
-        si.pSignalSemaphores = &signal;
+        si.signalSemaphoreCount = nsig - 1;
+        si.pSignalSemaphores = sig + 1;
     }
     if (g_vk_steps && vk_steps_lost_test_()) {  // (debug) MHGU_GPU_LOST_TEST
         vk_lost_report("device lost (a test)");

@@ -36,6 +36,10 @@ void *second_display_game_window(void);
 // The renderer tells which window its surface is on now (NULL none): the second display's window waits for it to be
 // let go before it goes (Java's surfaceDestroyed).
 void second_display_game_window_using(void *window);
+// The bottom screen's window (held for the caller), NULL none, and which one the renderer's swapchain is on
+// (bottom_present.c): as the game's window above.
+void *second_display_bottom_window(void);
+void second_display_bottom_window_using(void *window);
 #endif
 
 // ---- the picture, the same on every platform (second_display.c)

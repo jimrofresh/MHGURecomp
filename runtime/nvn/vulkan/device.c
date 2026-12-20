@@ -1144,6 +1144,9 @@ static bool frame_end(const char *shot_path, bool shot_notify) {
     }
     if (!done_sem[img]) done_sem[img] = binary_semaphore();
     uint64_t seq = vk_pending_seq();
+#if defined(MHGU_DUAL_SCREEN) && defined(__ANDROID__)
+    bottom_present_record(cb);  // (the bottom screen's picture into its own swapchain, in the same submission)
+#endif
     step_begin(STEP_SUBMIT);
     vk_submit_extra(cur_frame.acquired, done_sem[img]);
     step_end();
@@ -1152,6 +1155,9 @@ static bool frame_end(const char *shot_path, bool shot_notify) {
     step_begin(STEP_PRESENT);
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
     step_end();
+#if defined(MHGU_DUAL_SCREEN) && defined(__ANDROID__)
+    bottom_present_present();
+#endif
     bool presented = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
     // (Android says SUBOPTIMAL whenever the system turns the image: a new swapchain would be no better. A new
     // window size is caught in frame_begin.)

@@ -43,6 +43,7 @@ static bool thread_started;
 // surface on (second_display_game_window_using)
 static ANativeWindow *game_win;
 static _Atomic(void *) game_in_use;
+static _Atomic(void *) bottom_in_use;  // (the window the renderer's own swapchain is on: bottom_present.c)
 
 bool second_display_event(const union SDL_Event *e) { (void)e; return false; }
 bool second_display_window_open(void) { return false; }
@@ -143,6 +144,20 @@ static void *panel_thread(void *arg) {
             }
         }
         if (!frame) continue;
+        {  // (the renderer puts the picture on the bottom screen: bottom_present.c. Here only the pictures out of a quest)
+            static bool gpu_was;
+            bool gpu = bottom_present_wanted();
+            if (gpu != gpu_was) {
+                gpu_was = gpu;
+                st = (SecondDisplayState){0}, resized = true;  // (to the window here: all of it again)
+                if (!gpu) SD_LOG("the panel thread puts the picture on the bottom screen\n");
+            }
+            if (gpu) {
+                if (second_display_compose(frame, pic_w, pic_h, &st) || resized) bottom_present_picture(frame, pic_w, pic_h);
+                resized = false;
+                continue;
+            }
+        }
         struct timespec t0, t1, t2;
         clock_gettime(CLOCK_MONOTONIC, &t0);
         bool drawn = false, posted = false;
@@ -250,7 +265,8 @@ JNIEXPORT void JNICALL Java_io_github_morerokk_mhgurecomp_DualScreen_nativeAvail
 JNIEXPORT void JNICALL Java_io_github_morerokk_mhgurecomp_DualScreen_nativeSurface(JNIEnv *env, jclass cls, jobject surface, jint w, jint h) {
     (void)cls;
     pthread_mutex_lock(&win_lock);
-    if (win) ANativeWindow_release(win), win = NULL;
+    ANativeWindow *old = win;
+    win = NULL;
     if (surface && w > 0 && h > 0) {
         win = ANativeWindow_fromSurface(env, surface);
         if (win) {
@@ -262,8 +278,19 @@ JNIEXPORT void JNICALL Java_io_github_morerokk_mhgurecomp_DualScreen_nativeSurfa
             SD_LOG("surface %dx%d\n", w, h);
         }
     }
+    if (win == old && old) ANativeWindow_release(old), old = NULL;  // (the same window: the new hold is enough)
     update_on();
     pthread_mutex_unlock(&win_lock);
+    if (old) {
+        // (the renderer's swapchain on it, if there is one, let go first: Android asks that before surfaceDestroyed
+        // returns. The renderer drops it at its next frame)
+        for (int i = 0; i < 100 && atomic_load(&bottom_in_use) == old; i++) {
+            struct timespec ms10 = {0, 10000000L};
+            nanosleep(&ms10, NULL);
+        }
+        if (atomic_load(&bottom_in_use) == old) SD_LOG("the renderer hasn't let go of the bottom screen's window yet\n");
+        ANativeWindow_release(old);
+    }
 }
 
 // ---- SwapScreens: the game's picture on the second display
@@ -276,6 +303,15 @@ void *second_display_game_window(void) {
 }
 
 void second_display_game_window_using(void *window) { atomic_store(&game_in_use, window); }
+
+void *second_display_bottom_window(void) {
+    pthread_mutex_lock(&win_lock);
+    ANativeWindow *w = win;
+    if (w) ANativeWindow_acquire(w);
+    pthread_mutex_unlock(&win_lock);
+    return w;
+}
+void second_display_bottom_window_using(void *window) { atomic_store(&bottom_in_use, window); }
 
 // The Presentation's surface while it holds the game (UI thread): a new one, or NULL when it goes. Java has given SDL
 // its size first (or SDL's own back). A surface that goes is used no more once this returns: the renderer moves the

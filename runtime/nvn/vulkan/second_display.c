@@ -276,7 +276,7 @@ static const uint8_t *covered(uint32_t w, uint32_t h) {
 
 // The wallpaper and MHXX's board and frames for the GPU to lay (bottom_hud_set_background), made again when one of them,
 // the panels or their colours change: then a quest picture comes with them in it, and is only copied (hud_copy laid them
-// pixel by pixel, 5 ms a picture on the Thor). While the wallpaper changes every call (a fade), none: hud_copy lays it.
+// pixel by pixel, 5 ms a picture on the Thor), made again for each new wallpaper picture (a scene's, each step of a fade).
 // MHGU_BOTTOM_GPU_BG=0 (env.txt): never, as before. Returns the background's number, 0 none.
 static uint32_t gpu_background(uint32_t w, uint32_t h, const uint32_t *wp, bool changed, const uint32_t *ov) {
     static int env = -1;
@@ -290,14 +290,14 @@ static uint32_t gpu_background(uint32_t w, uint32_t h, const uint32_t *wp, bool 
     }
     uint32_t pad = 0, art = 0;
     bottom_hud_fills(&pad, &art);
-    bool want = env && (wp || ov) && !changed;
+    bool want = env && (wp || ov);
     if (!want) {
-        if (gen) bottom_hud_set_background(NULL, NULL, NULL, 0, w, h), gen = 0, kwp = kov = NULL, kw = 0;
+        if (gen) bottom_hud_set_background(NULL, NULL, NULL, 0, w, h, false), gen = 0, kwp = kov = NULL, kw = 0;
         return 0;
     }
-    if (gen && w == kw && h == kh && wp == kwp && ov == kov && klayout == bottom_hud_layout_gen() && pad == kpad && art == kart &&
-        kbg == g_config.bottom_background)
-        return gen;
+    bool panels_same = gen && w == kw && h == kh && ov == kov && klayout == bottom_hud_layout_gen() && pad == kpad && art == kart &&
+                       kbg == g_config.bottom_background;
+    if (panels_same && wp == kwp && !changed) return gen;
     kw = w, kh = h, kwp = wp, kov = ov, klayout = bottom_hud_layout_gen(), kpad = pad, kart = art, kbg = g_config.bottom_background;
     size_t n = (size_t)w * h;
     uint32_t *under = malloc(n * 4), *over = malloc(n * 4);
@@ -306,7 +306,7 @@ static uint32_t gpu_background(uint32_t w, uint32_t h, const uint32_t *wp, bool 
     const uint8_t *cov = wp ? covered(w, h) : NULL;
     if (!under || !over || !r || (wp && !cov)) {
         free(under), free(over), free(r);
-        if (gen) bottom_hud_set_background(NULL, NULL, NULL, 0, w, h);
+        if (gen) bottom_hud_set_background(NULL, NULL, NULL, 0, w, h, false);
         return gen = 0;
     }
     bottom_hud_empty_picture(under, w, h, true);
@@ -358,8 +358,8 @@ static uint32_t gpu_background(uint32_t w, uint32_t h, const uint32_t *wp, bool 
     int k = 0;  // (the emptied ones out)
     for (int i = 0; i < nr; i++)
         if (r[i][2] > r[i][0]) memmove(r[k++], r[i], sizeof r[i]);
-    gen = bottom_hud_set_background(under, over, r, k, w, h);
-    SD_LOG("panels' background for the GPU: %ux%u, %d rectangles over\n", w, h, k);
+    gen = bottom_hud_set_background(under, over, r, k, w, h, panels_same);
+    if (!panels_same) SD_LOG("panels' background for the GPU: %ux%u, %d rectangles over\n", w, h, k);
     return gen;
 }
 
