@@ -183,7 +183,6 @@
     .bottom_panel_colour = "MHXX",                                                                  \
     .bottom_panel_borders = 1,                                                                         \
     .bottom_scene_wallpapers = 0,                                                                      \
-    .bottom_half_rate = 0,                                                                             \
     .bottom_window = BOTTOM_WINDOW_FULL,                                                            \
 
 Config g_config = {CONFIG_DEFAULT_VALUES};
@@ -861,11 +860,6 @@ static const char DEFAULT_INI[] =
     "; Wallpaper's.\n"
     "; Default: Off\n"
     "SceneWallpapers = Off\n"
-    "\n"
-    "; How often the bottom screen's picture updates: 60 or 30 times a second. 30 halves its cost (CPU, memory and\n"
-    "; battery); its animations are choppier.\n"
-    "; Default: 60\n"
-    "BottomFrameRate = 60\n"
 #ifndef __ANDROID__
     "\n"
     "; The bottom screen's window: FullScreen (it fills the first monitor the game isn't on and never takes the focus from\n"
@@ -1112,7 +1106,6 @@ const ConfigSetting g_settings[] = {
     {"Dual Screen", "PanelBorders", SET_CHOICE, F(bottom_panel_borders), 0, 0, 0, "Off|0|False|No,On|Simple|1|True|Yes,MHXX", NULL, false, ERR_MISC},
     {"Dual Screen", "PanelColor", SET_TEXT, F(bottom_panel_colour), sizeof g_config.bottom_panel_colour, 0, 0, NULL, NULL, false, ERR_PANEL_COLOUR},
     ON_OFF("Dual Screen", "SceneWallpapers", bottom_scene_wallpapers, false),
-    {"Dual Screen", "BottomFrameRate", SET_CHOICE, F(bottom_half_rate), 0, 0, 0, "60,30", NULL, false, ERR_MISC},
     {"Dual Screen", "Wallpaper", SET_TEXT, F(bottom_wallpaper), sizeof g_config.bottom_wallpaper, 0, 0, NULL, NULL, false, ERR_WALLPAPER},
     {"Dual Screen", "Window", SET_CHOICE, F(bottom_window), 0, 0, 0, "FullScreen,Windowed|Window", NULL, false, ERR_MISC},
     ON_OFF("Dual Screen", "SwapScreens", swap_screens, false),

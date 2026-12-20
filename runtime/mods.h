@@ -40,6 +40,8 @@ void villagehub_init(void);  // Village quests at the Hub / Pub counter (runtime
 // The Quest Counter's menus are on screen (its UI drew in the last quarter second: rank, star and quest list, accepting);
 // any thread. The bottom screen's quest-select scene (nvn/vulkan/bottom_hud.c).
 bool villagehub_counter_open(void);
+// Its menu's state while open (1 rank menu, 2 star menu, 5 the quest list with the chosen quest's details), else -1.
+int villagehub_counter_state(void);
 void hubak_init(void);  // [Multiplayer] AutokickCheaters as a row of the game's Create Hub window (runtime/hle/hubak.c)
 void rewardbox_init(void);  // the quest rewards screen: sending the rewards to the item box faster (runtime/hle/rewardbox.c)
 struct Cpu;

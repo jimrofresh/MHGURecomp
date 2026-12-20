@@ -115,10 +115,10 @@ static void post(void) {
     ANativeWindow_unlockAndPost(win);
 }
 
-// The panel's thread, 60 times a second ([Dual Screen] BottomFrameRate 30: 30): the picture onto the surface when it
-// changed, or when the surface is new; a new picture size first when the surface's changed (the bottom screen moved to
-// the other screen: SwapScreens). Woken on a fixed schedule: a sleep of a whole period after each picture's work (6 ms
-// on the Thor) made it 44 a second, unevenly (2026-12-19).
+// The panel's thread, as often as the game's frame rate cap (FPS: 30 at 30) up to 60 a second: the picture onto the
+// surface when it changed, or when the surface is new; a new picture size first when the surface's changed (the bottom
+// screen moved to the other screen: SwapScreens). Woken on a fixed schedule: a sleep of a whole period after each
+// picture's work (6 ms on the Thor) made it 44 a second, unevenly (2026-12-19).
 static void *panel_thread(void *arg) {
     (void)arg;
     SecondDisplayState st = {0};
@@ -126,7 +126,8 @@ static void *panel_thread(void *arg) {
     struct timespec next;
     clock_gettime(CLOCK_MONOTONIC, &next);
     for (;;) {
-        long period = 1000000000L / (g_config.bottom_half_rate ? 30 : 60);
+        float fps = config_live_fps();
+        long period = (long)(1e9f / (fps >= 60.0f || fps < 1.0f ? 60.0f : fps));
         next.tv_nsec += period;
         if (next.tv_nsec >= 1000000000L) next.tv_nsec -= 1000000000L, next.tv_sec++;
         struct timespec now;

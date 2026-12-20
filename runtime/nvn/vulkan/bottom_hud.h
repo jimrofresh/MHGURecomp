@@ -17,7 +17,7 @@ int bottom_hud_group(float z, float x, float y);
 // The title screen is showing (its PRESS (A) drawn lately); the panel thread says whether MHXX's prompt art loaded.
 bool bottom_hud_title(void);
 // The scene the game shows now ([Dual Screen] SceneWallpapers: second_display.c).
-enum { SCENE_TITLE, SCENE_LOADING, SCENE_RESULTS, SCENE_QUEST, SCENE_VILLAGE, SCENE_QUEST_SELECT, SCENES };
+enum { SCENE_TITLE, SCENE_LOADING, SCENE_RESULTS, SCENE_QUEST, SCENE_VILLAGE, SCENE_QUEST_SELECT, SCENE_STARTUP, SCENES };
 int bottom_hud_scene(void);
 // What the panel thread's picture depends on of the game's state (the scene, the title, the panels gone stale): the
 // renderer wakes the panel thread when it changes (bottom_present.c).
@@ -99,6 +99,9 @@ uint32_t bottom_hud_taken_bg(void);
 bool bottom_hud_gpu_picture(VkImage *img, uint32_t *w, uint32_t *h, bool *fresh);
 // ---- bottom_present.c (Android): the renderer's own swapchain on the bottom screen
 bool bottom_present_wanted(void);  // (on, and not given up: the panel thread hands its pictures over, never draws)
+// The panel thread's picture (the scene's wallpaper, in town) on the GPU, uploaded if it changed: the quest card's
+// background (bottom_hud.c). Render thread.
+bool bottom_present_wallpaper(VkCommandBuffer cb, VkImage *img, uint32_t *w, uint32_t *h);
 bool bottom_present_active(void);  // (a swapchain is up: the HUD image isn't copied out for the panel thread)
 void bottom_present_picture(const uint32_t *px, uint32_t w, uint32_t h);  // panel thread: its picture (out of a quest)
 // The loading picture at its whole width (h tall, the window's height; kept by the caller): while the scene is loading

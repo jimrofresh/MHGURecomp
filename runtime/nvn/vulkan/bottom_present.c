@@ -261,6 +261,12 @@ static bool upload(VkCommandBuffer cb) {
     return have && cpu_img.image;
 }
 
+bool bottom_present_wallpaper(VkCommandBuffer cb, VkImage *img, uint32_t *w, uint32_t *h) {
+    if (!upload(cb)) return false;
+    *img = cpu_img.image, *w = cpu_img.width, *h = cpu_img.height;
+    return true;
+}
+
 void bottom_present_record(VkCommandBuffer cb) {
     pending = UINT32_MAX;
     if (!bottom_present_wanted() || !g_bottom_hud_on) { drop(); return; }
@@ -294,14 +300,12 @@ void bottom_present_record(VkCommandBuffer cb) {
         int32_t o = (int32_t)fmodf(at, (float)scroll_img.width);
         if (o < 0) o += (int32_t)scroll_img.width;
         if (shown_any && shown_seq == UINT64_MAX && o == scroll_shown) return;
-        if (g_config.bottom_half_rate && (g_present_count & 1) && shown_seq == UINT64_MAX) return;
         src = scroll_img.image, sw = (uint32_t)o, sh = scroll_img.height, key = UINT64_MAX;
     } else {
         if (!upload(cb)) return;
         if (shown_any && shown_seq == cpu_seq) return;  // (the same picture: nothing to present)
         src = cpu_img.image, sw = cpu_img.width, sh = cpu_img.height, key = cpu_seq;
     }
-    if (g_config.bottom_half_rate && (g_present_count & 1) && key == 0) return;  // ([Dual Screen] BottomFrameRate 30)
     int slot = (bslot + 1) % BP_MAX;
     if (bacq_seq[slot] > vk_completed_seq()) vk_wait_seq(bacq_seq[slot]);  // (its semaphore free again: frames ago)
     uint32_t img;

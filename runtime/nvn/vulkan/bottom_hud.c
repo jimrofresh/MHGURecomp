@@ -310,7 +310,7 @@ int bottom_hud_scene(void) {
     static int last = -1;
     int sc = scene_of();
     if (sc != last) {
-        static const char *const names[SCENES] = {"title", "loading", "results", "quest", "village", "quest select"};
+        static const char *const names[SCENES] = {"title", "loading", "results", "quest", "village", "quest select", "start-up"};
         LOG("[bottom-hud] scene: %s (frame %llu)\n", names[sc], (unsigned long long)g_present_count);
         last = sc;
     }
@@ -319,7 +319,9 @@ int bottom_hud_scene(void) {
 static int scene_of(void) {
     uint64_t now = g_present_count;
     #define LATELY(f) ((f) && now <= (f) + 30)  // (half a second: a scene's marks drawn every frame it shows)
-    if (title_bg_frame && now <= title_bg_frame + 2) return SCENE_TITLE;  // (gone at once: bottom_hud_title)
+    // (gone at once: bottom_hud_title. Only once its prompt has shown: starting up, the game draws the title's picture
+    // for a moment, then not for over a second, and the start-up picture was left for the title's and back)
+    if (title_bg_frame && now <= title_bg_frame + 2 && atomic_load(&title_frame)) return SCENE_TITLE;
     uint64_t lf = atomic_load(&loading_frame);
     // (the loading screen while its backdrop was drawn this frame, or the last: the panel thread asks mid-frame. A hold
     // after it (10 frames, 30 before) kept the bottom screen on the loading picture after the top went to the village:
@@ -332,9 +334,52 @@ static int scene_of(void) {
     #undef LATELY
     if (villagehub_counter_open()) return SCENE_QUEST_SELECT;  // (the game's own Quest Counter menus, drawn: villagehub.c)
     // (start-up, until the title's prompt has shown: the warnings and logos have no marks of their own, and the title's
-    // picture is drawn for a moment, then gone for over a second, before the title comes up for good)
-    if (!atomic_load(&title_frame) && !lf && !clock_frame) return SCENE_TITLE;
+    // picture is drawn for a moment, then gone for over a second, before the title comes up for good. And after the
+    // title, its menus until the game's first loading screen)
+    uint64_t tf = atomic_load(&title_frame);
+    if (!clock_frame && (!tf ? !lf : lf < tf)) return SCENE_STARTUP;
     return SCENE_VILLAGE;
+}
+
+// The Quest Counter's quest list (villagehub.c: state 5) and the chosen quest's details beside it on the main screen: a
+// card at the left (layer 100, measured with hudtrace 2026-12-19: its pieces at x 0..640, y 120..530 of 1280 x 720; the
+// list at the right is layer 97), and under it the help box ("Please select a Quest to accept.": layer 96, x 0..620,
+// y 560..705). Both go to the bottom screen as the main screen stacks them, fitted to it over the quest board picture.
+// Their group is past the placed panels' (panel * 3 + part), and has the pass to itself: bottom_hud_flush.
+#define PREVIEW_GROUP (MAX_PLACED * 3)
+static const Source preview_src = {100.0f, 14.0f, 112.0f, 652.0f, 540.0f};
+static const Source help_src = {96.0f, 0.0f, 545.0f, 652.0f, 715.0f};
+static const Source preview_all = {0.0f, 0.0f, 112.0f, 652.0f, 715.0f};  // (the two together: the bottom's fit)
+// (each centred across the bottom screen: on the main screen they aren't on one line. Measured on the bottom screen,
+// 2026-12-19: the card's pieces span x 22..642, the help box's 9..617)
+static const float preview_mid[2] = {332.0f, 313.0f};
+static _Atomic uint64_t preview_frame;  // (the last frame a card piece was drawn)
+// A window over the list (X: Today's Target, measured 2026-12-19): after the card the game dims the screen (layer 100,
+// a piece at 0,0, drawn only then) and draws the window over it (layer 100: a frame at x 310..970, y 132..588). Both
+// go to the bottom screen too, the window fitted and centred there over the card and help box: the layer-100 pieces
+// after the dim in a frame. Group PREVIEW_GROUP + 2.
+static const Source window_src = {100.0f, 300.0f, 120.0f, 980.0f, 600.0f};
+static uint64_t dim_frame;
+static int preview_piece(float z, float x, float y) {  // (1 the card's, 2 the help box's, 3 the window's, 0 none)
+    const Source *g = &preview_src, *h = &help_src;
+    bool card = z > g->z - 0.5f && z < g->z + 0.5f, help = z > h->z - 0.5f && z < h->z + 0.5f;
+    if (!card && !help) return 0;
+    if (card && fabsf(x) < 0.5f && fabsf(y) < 0.5f && villagehub_counter_state() == 5) dim_frame = g_present_count;
+    if (card && dim_frame == g_present_count) {
+        atomic_store(&preview_frame, g_present_count);
+        return 3;
+    }
+    if (card && !(x >= g->x0 && x <= g->x1 && y >= g->y0 && y <= g->y1)) return 0;
+    if (help && !(x >= h->x0 && x <= h->x1 && y >= h->y0 && y <= h->y1)) return 0;
+    // (the quest list's state, or its card and help box still drawn just after it: accepting a quest leaves the state
+    // while they fade out, which had them back on the top screen for those frames, a flicker. Only while they are
+    // drawn frame after frame, and for half a second at most)
+    static uint64_t list_frame;
+    uint64_t now = g_present_count;
+    if (villagehub_counter_state() == 5) list_frame = now;
+    else if (!list_frame || now > list_frame + 30 || atomic_load(&preview_frame) + 1 < now) return 0;
+    atomic_store(&preview_frame, now);
+    return card ? 1 : 2;
 }
 
 // A HUD piece's place on the bottom screen: placed panel * 3 + part, -1 (it stays on the top screen only), or BOTTOM_DROP
@@ -343,6 +388,8 @@ int bottom_hud_group(float z, float x, float y) {
     if (nplaced < 0) place_panels(g_config.bottom_panels[0] ? g_config.bottom_panels : BOTTOM_PANELS_DEFAULT);
     note_scene(z, x, y);
     if (title_prompt(z, x, y) && atomic_load(&press_art)) return BOTTOM_DROP;
+    int pv = custom_layout ? preview_piece(z, x, y) : 0;
+    if (pv) return PREVIEW_GROUP + pv - 1;
     if (!in_quest(z, x, y)) return -1;
     uint32_t pw, ph;
     bottom_hud_size(&pw, &ph);
@@ -372,11 +419,19 @@ int bottom_hud_group(float z, float x, float y) {
 
 // The last game frame that drew a panel piece: the panel shows the empty panels again a while after it (back in town)
 static _Atomic uint64_t last_piece_frame;
+static _Atomic bool preview_shown;  // (the HUD image holds the quest card, not the panels: bottom_hud_flush)
 bool bottom_hud_stale(void) {
     uint64_t f = atomic_load(&last_piece_frame);
+    // (the quest card: gone with it, at once, the wallpaper again; not the panels' 5 s hold)
+    if (atomic_load(&preview_shown)) return g_present_count > atomic_load(&preview_frame) + 2;
     // (5 s at 60 fps: the panels keep their last picture through an area change or a short menu; back in town, or a
     // long menu, the empty panels again)
-    if (f && atomic_load(&loading_frame) > f) return true;  // (a loading screen since: the quest is over, its panels go)
+    // (a loading screen showing: its picture on the bottom screen, not the panels. Between areas the game draws the
+    // quest's HUD under the loading backdrop, so the panels' pieces kept coming and their picture stayed up: the
+    // bottom screen never showed the loading picture there (2026-12-19))
+    uint64_t lf = atomic_load(&loading_frame);
+    if (lf && g_present_count <= lf + 1) return true;
+    if (f && lf > f) return true;  // (a loading screen since: the quest is over, its panels go)
     return f && g_present_count > f + (custom_layout ? 300 : 30);  // (a stock layout: half a second, as upstream)
 }
 
@@ -391,7 +446,7 @@ static int ndraws;
 bool bottom_hud_accepts(int group, const float outline[4]) {
     if (outline[2] <= outline[0] || outline[3] <= outline[1]) return true;  // (unknown: by its place, as before)
     int p = group / 3, sub = group % 3;
-    if (p < 0 || p >= nplaced || !CUSTOM(placed[p].kind)) return true;
+    if (group >= PREVIEW_GROUP || p < 0 || p >= nplaced || !CUSTOM(placed[p].kind)) return true;
     const Source *g = &kinds[placed[p].kind].src[sub];
     float w = outline[2] - outline[0], h = outline[3] - outline[1];
     if (w <= (g->x1 - g->x0) * 1.5f + 40.0f && h <= (g->y1 - g->y0) * 1.5f + 40.0f) return true;
@@ -996,7 +1051,27 @@ static void status_layout(const BottomDraw *d, int p, float s, float ox, float o
     }
 }
 
+static void replay_at(VkCommandBuffer cb, const BottomDraw *d, float vx, float vy, float k, float ky, float left, float top,
+                      float w, float h);
 static void replay(VkCommandBuffer cb, const BottomDraw *d) {
+    if (d->group == PREVIEW_GROUP + 2) {  // (the window: fitted and centred, a margin round it; the dim over all)
+        const Source *g = &window_src;
+        float mw = (float)img_w * 0.03f, mh = (float)img_h * 0.03f, sw = (float)img_w - 2.0f * mw, sh = (float)img_h - 2.0f * mh;
+        float k = fminf(sw / (g->x1 - g->x0), sh / (g->y1 - g->y0));
+        float left = mw + (sw - (g->x1 - g->x0) * k) * 0.5f, top = mh + (sh - (g->y1 - g->y0) * k) * 0.5f;
+        replay_at(cb, d, left - g->x0 * k, top - g->y0 * k, k, k, 0.0f, 0.0f, (float)img_w, (float)img_h);
+        return;
+    }
+    if (d->group >= PREVIEW_GROUP) {  // (the quest card and help box: fitted to the whole picture, a margin round them,
+                                      // each centred across it)
+        const Source *g = &preview_all;
+        float mw = (float)img_w * 0.03f, mh = (float)img_h * 0.03f, sw = (float)img_w - 2.0f * mw, sh = (float)img_h - 2.0f * mh;
+        float k = fminf(sw / (g->x1 - g->x0), sh / (g->y1 - g->y0));
+        float h = (g->y1 - g->y0) * k, top = mh + (sh - h) * 0.5f;
+        float vx = (float)img_w * 0.5f - preview_mid[d->group - PREVIEW_GROUP] * k;
+        replay_at(cb, d, vx, top - g->y0 * k, k, k, 0.0f, top, (float)img_w, h);
+        return;
+    }
     int p = d->group / 3, sub = d->group % 3;
     const Source *g = &kinds[placed[p].kind].src[sub];
     static const Source map_frame = {105.0f, 1030.0f, 130.0f, 1200.0f, 315.0f};
@@ -1048,6 +1123,11 @@ static void replay(VkCommandBuffer cb, const BottomDraw *d) {
         status_layout(d, p, s, ox, oy, &vx, &vy, &k, &ky, box);
         left = box[0], top = box[1], w = box[2] - box[0], h = box[3] - box[1];
     }
+    replay_at(cb, d, vx, vy, k, ky, left, top, w, h);
+}
+// A piece drawn with the game's canvas at (vx, vy), k units a pixel (ky down), inside its part (left, top, w, h).
+static void replay_at(VkCommandBuffer cb, const BottomDraw *d, float vx, float vy, float k, float ky, float left, float top,
+                      float w, float h) {
     // (flipped as exec.c set_viewport does, so the pieces come out as the game's own pass draws them)
     VkViewport vp = {vx, vy + 720.0f * ky, 1280.0f * k, -720.0f * ky, 0.0f, 1.0f};
     // (the panel part, narrowed to the game's own scissor for the piece)
@@ -1207,6 +1287,62 @@ static void cells_px(int p, int32_t r[4]) {
     r[2] = (int32_t)lroundf(ox + cell_x[placed[p].col + k->cols] * s), r[3] = (int32_t)lroundf(oy + cell_y[placed[p].row + k->rows] * s);
 }
 
+// The quest card's pass (PREVIEW_GROUP): the picture whole each time, the background (the quest board picture) and the
+// card's n pieces (draws) over it, no panels.
+static bool flush_preview(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color, uint32_t ncolor, VkFormat depth,
+                          uint32_t samples, uint64_t seq, int n) {
+    if (samples != 1 || !ensure_images(color, ncolor, depth) || !ensure_slots()) return false;
+    atomic_store(&preview_shown, true);
+    need_full = true;  // (the panels drawn whole when they come back)
+    vk_full_barrier(cb);
+    bg_update(cb);
+    cleared_frame = g_present_count;
+    VkClearColorValue black = {{0, 0, 0, background_alpha()}};
+    VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(cb, att[0].b.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &rg);
+    vk_full_barrier(cb);
+    // (under it the scene's wallpaper as the panel thread shows it in town: the GPU background has the panels' board
+    // and frames in it)
+    bool under = false;
+#ifdef __ANDROID__
+    VkImage wp;
+    uint32_t ww, wh;
+    if (bottom_present_active() && bottom_present_wallpaper(cb, &wp, &ww, &wh)) {
+        VkImageBlit b = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {(int32_t)ww, (int32_t)wh, 1}},
+                         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                         .dstOffsets = {{0, 0, 0}, {(int32_t)img_w, (int32_t)img_h, 1}}};
+        vkCmdBlitImage(cb, wp, VK_IMAGE_LAYOUT_GENERAL, att[0].b.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+        vk_full_barrier(cb);
+        under = true;
+    }
+#endif
+    if (!under && bg_live) {
+        int32_t r[1][4] = {{0, 0, (int32_t)img_w, (int32_t)img_h}};
+        bg_blit(cb, bg_under.image, (const int32_t (*)[4])r, 1), vk_full_barrier(cb);
+    }
+    VkImageView views[9];
+    for (uint32_t i = 0; i < natt; i++) views[i] = att[i].view;
+    VkRenderPassBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = rp,
+                                .framebuffer = vk_framebuffer(rp, views, natt, img_w, img_h),
+                                .renderArea = {{0, 0}, {img_w, img_h}}};
+    vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
+    for (int i = 0; i < n; i++) replay(cb, &draws[i]);
+    vkCmdEndRenderPass(cb);
+    vk_full_barrier(cb);
+    flush_frame = g_present_count;
+#ifdef __ANDROID__
+    if (bottom_present_active()) return true;
+#endif
+    copy_out(cb, seq);
+    return true;
+}
+
+// The panels' holds through a moment without some of their pieces (bottom_hud_flush): the party list's longest list
+// lately, the status panel's weapon gauge lately. A loading screen since (an area change, shown on the bottom screen
+// too: SCENE_LOADING) ends them: the panels start from what the new area draws, not the last area's picture.
+static int most[MAX_PLACED];
+static uint64_t most_frame[MAX_PLACED], weapon_frame[MAX_PLACED];
+
 bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color, uint32_t ncolor, VkFormat depth,
                       uint32_t samples, uint64_t seq) {
     int n = ndraws;
@@ -1215,6 +1351,22 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
     if (n) atomic_store(&last_piece_frame, g_present_count);
     if (!n || !atomic_load(&want_w)) return false;  // (only a pass that drew panel pieces: other passes, a shadow map's
                                                      // depth-only one among them, are never touched)
+    {
+        static uint64_t seen_loading;
+        uint64_t lf = atomic_load(&loading_frame);
+        if (lf != seen_loading) {
+            seen_loading = lf;
+            memset(most, 0, sizeof most), memset(most_frame, 0, sizeof most_frame), memset(weapon_frame, 0, sizeof weapon_frame);
+            need_full = true;  // (the panels drawn again whole: nothing kept from before)
+        }
+    }
+    {  // (the quest card: a pass of its own, its pieces only)
+        int m = 0;
+        for (int i = 0; i < n; i++)
+            if (draws[i].group >= PREVIEW_GROUP) draws[m++] = draws[i];
+        if (m) return flush_preview(cb, rp, color, ncolor, depth, samples, seq, m);
+        if (atomic_exchange(&preview_shown, false)) need_full = true;  // (the panels again: drawn whole)
+    }
     bool first = cleared_frame != g_present_count;  // (the first of this frame's HUD passes)
     if (samples != 1) {
         static bool told;
@@ -1270,14 +1422,11 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
         // (the party list: the game leaves the Palicoes' rows out for a moment (an area change) and keeps the hunter's.
         // Fewer pieces than it had: the panel keeps its last picture, for up to 3 s; still fewer after that (a Palico
         // gone), the shorter list)
-        static int most[MAX_PLACED];
-        static uint64_t most_frame[MAX_PLACED];
         for (int p = 0; p < nplaced && p < MAX_PLACED; p++) {
             if (cnt[p] && placed[p].kind == K_STATUS2) {
                 // (the status panel: the game leaves a weapon's gauge (the horn's notes) out for a moment at an area
                 // change. Without it, the panel keeps its last picture for up to 2 s; still without it after that (another
                 // weapon), the panel without it)
-                static uint64_t weapon_frame[MAX_PLACED];
                 bool weapon = false;
                 for (int i = 0; i < n && !weapon; i++) weapon = draws[i].group / 3 == p && status_class(&draws[i]) == 3;
                 if (weapon) weapon_frame[p] = g_present_count;
@@ -1347,13 +1496,11 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
     vkCmdEndRenderPass(cb);
     vk_full_barrier(cb);
     if (bg_live && bg_nrects) bg_blit(cb, bg_over.image, (const int32_t (*)[4])bg_rects, bg_nrects), vk_full_barrier(cb);
-    // ([Dual Screen] BottomFrameRate 30: the copy for the panel every other frame only, the panel taking half as many.
-    // The image keeps its picture between frames, so the next copy has all of it)
     flush_frame = g_present_count;
 #ifdef __ANDROID__
     if (bottom_present_active()) return true;  // (the renderer shows the image itself: nothing to copy out)
 #endif
-    if (!g_config.bottom_half_rate || !(g_present_count & 1)) copy_out(cb, seq);
+    copy_out(cb, seq);
     return true;
 }
 

@@ -188,7 +188,6 @@ typedef struct {
     char bottom_wallpaper[64]; // [Dual Screen] Wallpaper: a BMP in the wallpapers folder, "" each in turn
     int bottom_panel_borders; // [Dual Screen] PanelBorders: BORDERS_* (off: the fill alone)
     int bottom_scene_wallpapers; // [Dual Screen] SceneWallpapers: with Background = Wallpaper, each scene its own picture
-    int bottom_half_rate;     // [Dual Screen] BottomFrameRate: 0 60 fps, 1 30 fps (half the bottom screen's cost)
     char bottom_panel_colour[16]; // [Dual Screen] PanelColor: the panels' colour, a preset name or RRGGBB (bottom_hud.c)
     int bottom_window;        // [Dual Screen] Window (PC): BOTTOM_WINDOW_*, how the bottom screen's window shows
     int swap_screens;         // [Dual Screen] SwapScreens (Android): the game on the second display, the bottom screen on the game's

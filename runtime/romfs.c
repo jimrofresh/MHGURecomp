@@ -479,6 +479,9 @@ static char *rel_path(File *f) {
     return s;
 }
 
+static bool g_loading_modded;
+bool romfs_loading_modded(void) { return g_loading_modded; }
+
 bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays) {
     Dir *root;
     if (g_pre.root && !strcmp(g_pre.dir, base_dir)) {  // (main.c's count listed it already: that tree)
@@ -600,6 +603,8 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
     g_files = l.files;  // (flatten order is data order)
     g_nfiles = l.nf;
     free(l.dirs);
+    for (int i = 0; i < l.nf && !g_loading_modded; i++)  // (a mod's loading screen pictures: romfs_loading_modded)
+        g_loading_modded = l.files[i]->orig && !strncasecmp(l.files[i]->name, "HD_load0", 8);
     LOG("[romfs] %d files, %d folders, image %.1f GB", l.nf, l.nd, g_size / 1e9);
     if (noverlays) LOG(" (the mods took %.1f s)", mods_ns / 1e9);
     LOG("\n");

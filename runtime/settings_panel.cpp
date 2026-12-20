@@ -480,7 +480,7 @@ bool equal(const Config &a, const Config &b) {
         return false;
 #ifdef MHGU_DUAL_SCREEN
     if (a.second_display != b.second_display || strcmp(a.bottom_panels, b.bottom_panels) || a.bottom_background != b.bottom_background ||
-        strcmp(a.bottom_panel_colour, b.bottom_panel_colour) || a.bottom_panel_borders != b.bottom_panel_borders || a.bottom_scene_wallpapers != b.bottom_scene_wallpapers || a.bottom_half_rate != b.bottom_half_rate ||
+        strcmp(a.bottom_panel_colour, b.bottom_panel_colour) || a.bottom_panel_borders != b.bottom_panel_borders || a.bottom_scene_wallpapers != b.bottom_scene_wallpapers ||
         strcmp(a.bottom_wallpaper, b.bottom_wallpaper) || a.bottom_window != b.bottom_window || a.swap_screens != b.swap_screens)
         return false;
 #endif
@@ -2223,7 +2223,6 @@ void reset_section() {
         SDL_strlcpy(c.bottom_panel_colour, f.bottom_panel_colour, sizeof c.bottom_panel_colour);
         c.bottom_panel_borders = f.bottom_panel_borders;
         c.bottom_scene_wallpapers = f.bottom_scene_wallpapers;
-        c.bottom_half_rate = f.bottom_half_rate;
         SDL_strlcpy(c.bottom_wallpaper, f.bottom_wallpaper, sizeof c.bottom_wallpaper);
         c.bottom_window = f.bottom_window;
 #endif
@@ -2357,7 +2356,6 @@ void reset_section() {
         SDL_strlcpy(c.bottom_panel_colour, f.bottom_panel_colour, sizeof c.bottom_panel_colour);
         c.bottom_panel_borders = f.bottom_panel_borders;
         c.bottom_scene_wallpapers = f.bottom_scene_wallpapers;
-        c.bottom_half_rate = f.bottom_half_rate;
         SDL_strlcpy(c.bottom_wallpaper, f.bottom_wallpaper, sizeof c.bottom_wallpaper);
         c.swap_screens = f.swap_screens;
 #endif
@@ -2753,9 +2751,6 @@ void dual_screen_rows(std::vector<Row> &r) {
         r, "dual.panel_borders", "Bottom screen panel borders", c.bottom_panel_borders, {tr("Off"), tr("Simple"), tr("MHXX")},
         [](int v) { s.draft.bottom_panel_borders = v; }, ini("PanelBorders"));
     r.back().help = tr("MHXX: its frames and wood board, from panels/mhxx.bmp in the app's files, made from your own copy of MHXX. Without it, Simple.");
-    add_choice(
-        r, "dual.frame_rate", "Bottom screen frame rate", c.bottom_half_rate, {tr("60 fps"), tr("30 fps (less power)")},
-        [](int v) { s.draft.bottom_half_rate = v; }, ini("BottomFrameRate"));
 }
 #endif
 std::vector<Row> main_rows() {
@@ -3315,7 +3310,6 @@ bool save() {
     SDL_strlcpy(g_config.bottom_panel_colour, s.draft.bottom_panel_colour, sizeof g_config.bottom_panel_colour);
     g_config.bottom_panel_borders = s.draft.bottom_panel_borders;
     g_config.bottom_scene_wallpapers = s.draft.bottom_scene_wallpapers;
-    g_config.bottom_half_rate = s.draft.bottom_half_rate;
     SDL_strlcpy(g_config.bottom_wallpaper, s.draft.bottom_wallpaper, sizeof g_config.bottom_wallpaper);
     g_config.bottom_window = s.draft.bottom_window;
     int swapped_before = g_config.swap_screens;

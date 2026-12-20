@@ -16,6 +16,7 @@
 
 #include "../../rt.h"
 #include "bottom_hud.h"
+#include "../../romfs.h"
 #include "second_display.h"
 
 #define SD_LOG(...) LOG("[second-display] " __VA_ARGS__)
@@ -145,32 +146,46 @@ static const uint32_t *chosen_wallpaper(uint32_t w, uint32_t h, bool *changed) {
 
 // [Dual Screen] SceneWallpapers (with Background = Wallpaper): each scene its own picture, as MHXX's bottom screen
 // changes with the scene, from these files in wallpapers/ (the MHXX ones made from the player's own copy). A scene
-// whose file isn't there shows the Wallpaper setting's. Each loaded once, at the panel's size.
+// whose file isn't there shows the Wallpaper setting's. Each loaded once, at the panel's size. The loading picture
+// has a second one, for a mod's loading screen (romfs_loading_modded: Starry Night's, always night), matching the top
+// screen's; without that file, the first.
 static const char *const scene_files[SCENES] = {
     [SCENE_TITLE] = "mhxx_title_bottom.bmp", [SCENE_LOADING] = "mhxx_loading_mural.bmp", [SCENE_RESULTS] = "mhxx_stone_wall.bmp",
     [SCENE_QUEST] = "mhxx_quest_board.bmp", [SCENE_VILLAGE] = "mhxx_guild_hall.bmp",
-    [SCENE_QUEST_SELECT] = "mhxx_quest_board.bmp"};
+    [SCENE_QUEST_SELECT] = "mhxx_quest_board.bmp", [SCENE_STARTUP] = "mhxx_stone_wall.bmp"};
+#define LOADING_NIGHT_FILE "mhxx_loading_mural_night.bmp"
 static const uint32_t *scene_wallpaper(uint32_t w, uint32_t h) {
-    static uint32_t *pic[SCENES], pw, ph;
-    static bool tried[SCENES];
+    static uint32_t *pic[SCENES], *night_pic, pw, ph;
+    static bool tried[SCENES], tried_night;
     if (pw != w || ph != h) {
         for (int i = 0; i < SCENES; i++) free(pic[i]), pic[i] = NULL, tried[i] = false;
+        free(night_pic), night_pic = NULL, tried_night = false;
         pw = w, ph = h;
     }
     int sc = bottom_hud_scene();
+    bool night = sc == SCENE_LOADING && romfs_loading_modded();
     if (!tried[sc]) tried[sc] = true, pic[sc] = load_wallpaper(scene_files[sc], w, h);
+    if (night && !tried_night) tried_night = true, night_pic = load_wallpaper(LOADING_NIGHT_FILE, w, h);
+    if (night && !night_pic) night = false;
 #ifdef __ANDROID__
-    {  // (the loading picture whole too, for the renderer to scroll with the top screen's: bottom_present.c)
-        static uint32_t *whole, ww, wh;
-        static bool tried_whole;
-        if (wh != h) bottom_present_scroll_picture(NULL, 0, 0), free(whole), whole = NULL, tried_whole = false, wh = h;
-        if (sc == SCENE_LOADING && !tried_whole) {
-            tried_whole = true, whole = load_wallpaper_tall(scene_files[SCENE_LOADING], h, &ww);
-            if (whole && ww > w) bottom_present_scroll_picture(whole, ww, h);
+    {  // (the loading pictures whole too, for the renderer to scroll with the top screen's: bottom_present.c)
+        static uint32_t *whole[2], ww[2], wh;
+        static bool tried_whole[2];
+        if (wh != h) {
+            bottom_present_scroll_picture(NULL, 0, 0);
+            for (int i = 0; i < 2; i++) free(whole[i]), whole[i] = NULL, tried_whole[i] = false;
+            wh = h;
+        }
+        if (sc == SCENE_LOADING) {
+            int k = night;
+            if (!tried_whole[k])
+                tried_whole[k] = true, whole[k] = load_wallpaper_tall(k ? LOADING_NIGHT_FILE : scene_files[SCENE_LOADING], h, &ww[k]);
+            if (whole[k] && ww[k] > w) bottom_present_scroll_picture(whole[k], ww[k], h);
+            else bottom_present_scroll_picture(NULL, 0, 0);
         }
     }
 #endif
-    return pic[sc];
+    return night ? night_pic : pic[sc];
 }
 
 const uint32_t *second_display_wallpaper(uint32_t w, uint32_t h, bool *changed) {

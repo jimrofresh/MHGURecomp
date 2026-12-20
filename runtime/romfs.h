@@ -16,6 +16,8 @@ uint64_t romfs_size(void);
 bool romfs_mods_progress(int *done, int *total);
 // Reads image bytes [off, off+size) into dst. Returns the bytes read (short only past the end).
 uint64_t romfs_read(uint8_t *dst, uint64_t off, uint64_t size);
+// A mod replaces the loading screen's pictures (GUI/99_texture/HD_load0*: Starry Night's night ones). Set by romfs_open.
+bool romfs_loading_modded(void);
 // The RomFS path (e.g. "nativeNX/arc/...") of the file holding image offset off, or NULL.
 const char *romfs_file_at(uint64_t off);
 // The host file behind a RomFS path ("nativeNX/movie/movie00.mp4", a leading '/' allowed; a mod's copy if one
