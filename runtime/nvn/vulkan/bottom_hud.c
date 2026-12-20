@@ -804,6 +804,11 @@ static void replay(VkCommandBuffer cb, const BottomDraw *d) {
         r[0] = ix0 + 0.03f * w, r[2] = ix1 - 0.03f * w, r[1] = iy0 + rh * (float)i + pad, r[3] = iy0 + rh * (float)(i + 1) - pad;
         g = &art_part;
     } else if (kinds[placed[p].kind].nsrc == 3) art_layout(d, sub, r, &art_part), g = &art_part;
+    if (placed[p].kind == K_PALICO2) {
+        // (the party list fitted 2 units in from the panel's top and bottom: fitted to its full height, its last row sat on
+        // the frame's lower lines)
+        r[1] += 2.0f, r[3] -= 2.0f;
+    }
     float sw = (r[2] - r[0]) * s, sh = (r[3] - r[1]) * s;
     float k = sw / (g->x1 - g->x0) < sh / (g->y1 - g->y0) ? sw / (g->x1 - g->x0) : sh / (g->y1 - g->y0);
     float w = (g->x1 - g->x0) * k, h = (g->y1 - g->y0) * k;
