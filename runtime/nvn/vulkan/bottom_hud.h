@@ -13,6 +13,13 @@ extern volatile bool g_bottom_hud_on;
 // Where a HUD piece goes on the bottom screen ([Dual Screen] Panels), from its layer and its place on the 1280x720
 // canvas (the translation of its model matrix), or -1: it stays on the top screen only.
 int bottom_hud_group(float z, float x, float y);
+#define BOTTOM_DROP (-2)  // (bottom_hud_group: a piece drawn on neither screen)
+// The title screen is showing (its PRESS (A) drawn lately); the panel thread says whether MHXX's prompt art loaded.
+bool bottom_hud_title(void);
+// The scene the game shows now ([Dual Screen] SceneWallpapers: second_display.c).
+enum { SCENE_TITLE, SCENE_LOADING, SCENE_RESULTS, SCENE_QUEST, SCENE_VILLAGE, SCENES };
+int bottom_hud_scene(void);
+void bottom_hud_set_press_art(bool loaded);
 
 // One HUD draw of a group, as exec.c issued it in the game's pass: drawn again into the bottom image when that pass ends.
 // The buffers and descriptor sets are the pass' own (transient memory of the same submission).
@@ -74,6 +81,16 @@ void bottom_hud_set_mhxx_art(bool loaded);
 uint32_t bottom_hud_layout_gen(void);
 void bottom_hud_fills(uint32_t *pad, uint32_t *art);
 void bottom_hud_mhxx_picture(uint32_t *ov, uint32_t w, uint32_t h, const uint32_t *art, uint32_t aw);
+// The panels' background on the GPU (panel thread, second_display.c): under (w x h RGBA: the panels' fills and frames,
+// the background round them), drawn before a panel's HUD pieces in place of its rectangles; over (w x h: the wallpaper
+// round the panels, MHXX's board), put over the picture after them where rects (x0, y0, x1, y1, nrects of them) say.
+// Ownership of the three passes to bottom_hud.c (free()d). under NULL: none, the panel thread lays them as before.
+// Returns the background's number: a picture made on it (bottom_hud_taken_bg, in bottom_hud_take's copy) needs nothing
+// laid over it.
+uint32_t bottom_hud_set_background(uint32_t *under, uint32_t *over, int32_t (*rects)[4], int nrects, uint32_t w, uint32_t h);
+uint32_t bottom_hud_taken_bg(void);
+// Panel thread: is a game picture newer than seq ready for bottom_hud_take?
+bool bottom_hud_ready(uint64_t seq);
 // The panel's picture size (bottom_hud_set_size's), 0 before the first.
 void bottom_hud_size(uint32_t *w, uint32_t *h);
 // Test mode (MHGU_BOTTOM_HUD_TEST): on without a panel; false when the variable is not set.

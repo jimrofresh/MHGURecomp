@@ -3763,6 +3763,8 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
         memcpy(m, G2H((uint32_t)r.addr), 64);
         ui_bottom = bottom_hud_group(m[14], m[12], m[13]);
         memcpy(ui_bottom_m, m, sizeof ui_bottom_m);
+        if (g_hudtrace_active)  // (debug, "hudtrace": every HUD piece of the frame by the place the game gave it, at any shape)
+            LOG("[hud] piece z %.1f at %.1f,%.1f m %.2f %.2f %.2f %.2f -> bottom %d\n", m[14], m[12], m[13], m[0], m[1], m[4], m[5], ui_bottom);
         // (drawn on the bottom panel only: as the game placed it, without the main screen's 16:10 / ultrawide moves)
         if (ui_bottom >= 0) return ubo_span(guest_copy(r.addr, size), size);
     }
@@ -4944,6 +4946,10 @@ static void draw(CmdRec *r, bool indexed) {
         bottom_mirror_cap(&k, &bd, first, use_index ? max_index : first + count);
         ui_bottom = -1;
         return;  // (on the bottom panel only, as MHXX's top screen has none of these)
+    }
+    if (ui_bottom == BOTTOM_DROP) {  // (MHGU's title prompt: MHXX's is on the bottom screen instead)
+        ui_bottom = -1;
+        return;
     }
     ui_bottom = -1;
 #endif

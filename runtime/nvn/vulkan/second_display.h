@@ -47,6 +47,9 @@ typedef struct {
     bool empty_shown;
 } SecondDisplayState;
 bool second_display_compose(uint32_t *frame, uint32_t w, uint32_t h, SecondDisplayState *st);
+// The same, only for the game's newest picture (bottom_hud_ready), into dst whose rows are stride pixels apart (a window's
+// buffer: no copy of the picture of its own first). False when none was taken: dst is as it was.
+bool second_display_compose_hud(uint32_t *dst, uint32_t stride, uint32_t w, uint32_t h, SecondDisplayState *st);
 
 // The wallpaper to show now, w x h (upright, RGBA as the bottom picture, scaled to cover), from wallpapers/ beside the
 // game (Android: in the app's files folder): the [Dual Screen] Wallpaper, or when it is empty each BMP there in turn,

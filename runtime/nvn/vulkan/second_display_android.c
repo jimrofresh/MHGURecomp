@@ -113,15 +113,25 @@ static void post(void) {
     ANativeWindow_unlockAndPost(win);
 }
 
-// The panel's thread, 60 times a second: the picture onto the surface when it changed, or when the surface is new; a
-// new picture size first when the surface's changed (the bottom screen moved to the other screen: SwapScreens).
+// The panel's thread, 60 times a second ([Dual Screen] BottomFrameRate 30: 30): the picture onto the surface when it
+// changed, or when the surface is new; a new picture size first when the surface's changed (the bottom screen moved to
+// the other screen: SwapScreens). Woken on a fixed schedule: a sleep of a whole period after each picture's work (6 ms
+// on the Thor) made it 44 a second, unevenly (2026-12-19).
 static void *panel_thread(void *arg) {
     (void)arg;
     SecondDisplayState st = {0};
-    struct timespec period = {0, 1000000000L / 60};
     bool resized = false;
+    struct timespec next;
+    clock_gettime(CLOCK_MONOTONIC, &next);
     for (;;) {
-        nanosleep(&period, NULL);
+        long period = 1000000000L / (g_config.bottom_half_rate ? 30 : 60);
+        next.tv_nsec += period;
+        if (next.tv_nsec >= 1000000000L) next.tv_nsec -= 1000000000L, next.tv_sec++;
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long long late = (now.tv_sec - next.tv_sec) * 1000000000LL + (now.tv_nsec - next.tv_nsec);
+        if (late > period) next = now;  // (behind by more than a period (a stall): from now, not a burst to catch up)
+        else clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
         if (!g_bottom_hud_on) { st.empty_shown = false; continue; }
         uint32_t w = atomic_load(&surf_w), h = atomic_load(&surf_h);
         if (w && h && (w != pic_w || h != pic_h)) {
@@ -133,11 +143,47 @@ static void *panel_thread(void *arg) {
             }
         }
         if (!frame) continue;
-        bool drawn = second_display_compose(frame, pic_w, pic_h, &st);
+        struct timespec t0, t1, t2;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        bool drawn = false, posted = false;
         pthread_mutex_lock(&win_lock);
-        if (win && (win_fresh || resized)) set_geometry();
-        if (win && (drawn || win_fresh || resized)) post(), win_fresh = false, resized = false;
+        // (a new game picture, the surface as it was, not turned: composed straight into the surface's buffer, without a
+        // copy of its own first. frame then keeps an older picture, which only a new surface shows, until the next)
+        if (win && !win_fresh && !resized && !prerotate_mode() && bottom_hud_ready(st.hud_seq)) {
+            ANativeWindow_Buffer b;
+            if (ANativeWindow_lock(win, &b, NULL) == 0) {
+                if ((uint32_t)b.width == pic_w && (uint32_t)b.height == pic_h)
+                    drawn = second_display_compose_hud((uint32_t *)b.bits, (uint32_t)b.stride, pic_w, pic_h, &st);
+                ANativeWindow_unlockAndPost(win);
+                posted = drawn;
+            }
+        }
         pthread_mutex_unlock(&win_lock);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        if (!posted) {
+            if (!drawn) drawn = second_display_compose(frame, pic_w, pic_h, &st);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            pthread_mutex_lock(&win_lock);
+            if (win && (win_fresh || resized)) set_geometry();
+            posted = win && (drawn || win_fresh || resized);
+            if (posted) post(), win_fresh = false, resized = false;
+            pthread_mutex_unlock(&win_lock);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &t2);
+        {  // (the panel thread's cost: every 10 s, its pictures and the time composing and posting them took)
+            static double compose_ms, post_ms;
+            static int frames, pictures;
+            static struct timespec since;
+            if (!since.tv_sec) since = t0;
+            frames++;
+            if (drawn) pictures++, compose_ms += (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+            if (posted) post_ms += (t2.tv_sec - t1.tv_sec) * 1e3 + (t2.tv_nsec - t1.tv_nsec) / 1e6;
+            if (t0.tv_sec - since.tv_sec >= 10) {
+                SD_LOG("panel thread: %d pictures in %d ticks, compose %.2f ms, post %.2f ms each\n", pictures, frames,
+                       pictures ? compose_ms / pictures : 0.0, pictures ? post_ms / pictures : 0.0);
+                compose_ms = post_ms = 0, frames = pictures = 0, since = t0;
+            }
+        }
     }
     return NULL;
 }
@@ -211,7 +257,8 @@ JNIEXPORT void JNICALL Java_io_github_morerokk_mhgurecomp_DualScreen_nativeSurfa
             atomic_store(&surf_w, (uint32_t)w), atomic_store(&surf_h, (uint32_t)h);
             bottom_hud_set_size((uint32_t)w, (uint32_t)h);  // (the HUD's images follow; the panel thread its picture)
             win_fresh = true;
-            if (!thread_started && pthread_create(&thread, NULL, panel_thread, NULL) == 0) pthread_detach(thread), thread_started = true;
+            if (!thread_started && pthread_create(&thread, NULL, panel_thread, NULL) == 0)
+                pthread_setname_np(thread, "BottomScreen"), pthread_detach(thread), thread_started = true;
             SD_LOG("surface %dx%d\n", w, h);
         }
     }

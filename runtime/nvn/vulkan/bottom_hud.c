@@ -38,7 +38,11 @@ extern volatile int g_hudtrace_active;  // (exec.c)
 // panels stay at least ROWS_MIN_SCALE of the size they have with three. The AYN Thor's bottom screen (1240x1080 upright)
 // gets 4, the panels 2% smaller; a portrait one (1080x1240) 5 at full size; 4:3 and wider screens keep MHXX's 3.
 #define MAX_ROWS 6
-static const int16_t cell_x[5] = {2, 81, 161, 240, 319}, cell_y[MAX_ROWS + 1] = {26, 97, 168, 237, 308, 379, 450};
+static const int16_t cell_x_3ds[5] = {2, 81, 161, 240, 319};
+// (the columns as placed: MHXX's, or on a custom layout widened to the panel's width where it is wider than the grid's
+// shape (screen_fit), each side by whole units, the columns spread evenly)
+static int16_t cell_x[5] = {2, 81, 161, 240, 319};
+static const int16_t cell_y[MAX_ROWS + 1] = {26, 97, 168, 237, 308, 379, 450};
 
 // A part of the game's 1280x720 HUD canvas: its pieces, by layer and place (hudtrace in a quest, 2026-11-20).
 typedef struct { float z, x0, y0, x1, y1; } Source;
@@ -209,6 +213,13 @@ static void screen_fit(uint32_t w, uint32_t h, float *scale, float *x0, float *y
     float fh = fit_h(grid_rows(w, h));
     float s = (float)w / FIT_W < (float)h / fh ? (float)w / FIT_W : (float)h / fh;
     *scale = s, *x0 = ((float)w - FIT_W * s) * 0.5f, *y0 = ((float)h - fh * s) * 0.5f - FIT_Y0 * s;
+    // (a custom layout on a panel wider than the grid's shape (the Thor's: about 7 units over): the outer columns out by
+    // the whole units that fit each side, so the panels reach the sides as they reach the top and bottom, not a strip of
+    // background there)
+    int e = custom_layout && w && h ? (int)floorf(((float)w / s - FIT_W) * 0.5f) : 0;
+    if (e < 0) e = 0;
+    for (int i = 0; i < 5; i++)
+        cell_x[i] = (int16_t)(cell_x_3ds[i] - e + lroundf(2.0f * (float)e * (float)(cell_x_3ds[i] - cell_x_3ds[0]) / (float)(cell_x_3ds[4] - cell_x_3ds[0])));
 }
 // Is placed panel p on a w x h picture's grid? One placed in a row past its last stays off the bottom screen, and its
 // pieces on the top one (a layout made for a tall panel, on a screen with MHXX's three rows).
@@ -222,9 +233,60 @@ static bool in_quest(float z, float x, float y) {
     return clock_frame + 1 >= g_present_count && clock_frame;
 }
 
-// A HUD piece's place on the bottom screen: placed panel * 3 + part, or -1 (it stays on the top screen only).
+// The title screen: its picture (layer 108, the whole screen) drawn this frame or the last, and under it MHGU's PRESS (A)
+// (layer 100, two pieces at 650,653 and 650,671: measured with hudtrace, 2026-12-19). With MHXX's prompt loaded (the panel
+// thread's bottom_hud_set_press_art) MHGU's stays off the top screen and the panel shows MHXX's (second_display.c).
+static uint64_t title_bg_frame;
+static _Atomic uint64_t title_frame;
+static _Atomic bool press_art;
+void bottom_hud_set_press_art(bool loaded) { atomic_store(&press_art, loaded); }
+bool bottom_hud_title(void) {
+    uint64_t f = atomic_load(&title_frame);
+    return f && g_present_count <= f + 90;  // (1.5 s: through the prompt's blink)
+}
+static bool title_prompt(float z, float x, float y) {
+    if (z > 107.5f && z < 108.5f && fabsf(x - 640.0f) < 1.0f && fabsf(y - 360.0f) < 1.0f) title_bg_frame = g_present_count;
+    if (!(z > 99.5f && z < 100.5f && fabsf(x - 650.0f) < 2.0f && (fabsf(y - 653.0f) < 2.0f || fabsf(y - 671.0f) < 2.0f)))
+        return false;
+    if (!title_bg_frame || title_bg_frame + 1 < g_present_count) return false;
+    atomic_store(&title_frame, g_present_count);
+    return true;
+}
+
+// The scene the game shows, for [Dual Screen] SceneWallpapers, by the HUD pieces that mark it (the same marks as exec.c's
+// 16:10 rules): the title (title_prompt's picture), a loading screen (its scrolling backdrop: layer 110, two of its rows at
+// y 168 / 433 / 570 in one frame), the quest results (the Time Left bar's ends: layer 99 at x 80 or 1180, y 643), a
+// quest (its clock: in_quest), else the village, hall or a menu.
+static _Atomic uint64_t loading_frame, results_frame;
+static void note_scene(float z, float x, float y) {
+    static unsigned rows;
+    static uint64_t rows_frame;
+    if (z > 109.5f && z < 110.5f) {
+        unsigned row = fabsf(y - 168.0f) < 0.3f ? 1u : fabsf(y - 433.0f) < 0.3f ? 2u : fabsf(y - 570.0f) < 0.3f ? 4u : 0u;
+        if (rows_frame != g_present_count) rows = 0, rows_frame = g_present_count;
+        rows |= row;
+        if (rows & (rows - 1)) atomic_store(&loading_frame, g_present_count);
+    }
+    if (z > 98.5f && z < 99.5f && fabsf(y - 643.0f) < 0.5f && (fabsf(x - 80.0f) < 0.5f || fabsf(x - 1180.0f) < 0.5f))
+        atomic_store(&results_frame, g_present_count);
+}
+int bottom_hud_scene(void) {
+    uint64_t now = g_present_count;
+    #define LATELY(f) ((f) && now <= (f) + 30)  // (half a second: a scene's marks drawn every frame it shows)
+    if (LATELY(title_bg_frame)) return SCENE_TITLE;
+    if (LATELY(atomic_load(&loading_frame))) return SCENE_LOADING;
+    if (LATELY(atomic_load(&results_frame))) return SCENE_RESULTS;
+    if (LATELY(clock_frame)) return SCENE_QUEST;
+    #undef LATELY
+    return SCENE_VILLAGE;
+}
+
+// A HUD piece's place on the bottom screen: placed panel * 3 + part, -1 (it stays on the top screen only), or BOTTOM_DROP
+// (drawn on neither: MHGU's title prompt, MHXX's taking its place).
 int bottom_hud_group(float z, float x, float y) {
     if (nplaced < 0) place_panels(g_config.bottom_panels[0] ? g_config.bottom_panels : BOTTOM_PANELS_DEFAULT);
+    note_scene(z, x, y);
+    if (title_prompt(z, x, y) && atomic_load(&press_art)) return BOTTOM_DROP;
     if (!in_quest(z, x, y)) return -1;
     uint32_t pw, ph;
     bottom_hud_size(&pw, &ph);
@@ -410,7 +472,10 @@ static bool ensure_images(const VkFormat *color, uint32_t ncolor, VkFormat depth
 // ---- host copies: the panel reads one slot while the game fills another
 #define SLOTS 3
 #define PENDING UINT64_MAX
-static struct { VkBuffer buf; VmaAllocation mem; uint32_t *px, w, h; _Atomic uint64_t seq; } slot[SLOTS];
+static struct { VkBuffer buf; VmaAllocation mem; uint32_t *px, w, h; _Atomic uint64_t seq; uint32_t bg; } slot[SLOTS];
+static uint32_t bg_gen;  // (render thread: the GPU background in the image now, 0 none: copy_out marks each slot with it)
+static bool bg_live;  // (render thread: bg_under / bg_over hold a background of the image's size: bottom_hud_flush)
+static _Atomic uint32_t taken_bg;
 static _Atomic int reading = -1;
 static int last_slot;
 
@@ -481,6 +546,7 @@ static void copy_out(VkCommandBuffer cb, uint64_t seq) {
     VkBufferImageCopy rg = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {img_w, img_h, 1}};
     vkCmdCopyImageToBuffer(cb, src, VK_IMAGE_LAYOUT_GENERAL, slot[i].buf, 1, &rg);
     host_read_barrier(cb);
+    slot[i].bg = bg_gen;
     atomic_store(&slot[i].seq, seq);
 }
 
@@ -571,8 +637,9 @@ static void draw_panel(VkCommandBuffer cb, int p) {
     float s, ox, oy;
     screen_fit(img_w, img_h, &s, &ox, &oy);
     const Kind *k = &kinds[placed[p].kind];
-    fill_alpha(cb, ox + cell_x[placed[p].col] * s, oy + cell_y[placed[p].row] * s, ox + cell_x[placed[p].col + k->cols] * s,
-               oy + cell_y[placed[p].row + k->rows] * s, background(), background_alpha());
+    if (!bg_live)  // (the GPU background: blitted before the pass, bottom_hud_flush)
+        fill_alpha(cb, ox + cell_x[placed[p].col] * s, oy + cell_y[placed[p].row] * s, ox + cell_x[placed[p].col + k->cols] * s,
+                   oy + cell_y[placed[p].row + k->rows] * s, background(), background_alpha());
     float r[4], x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     for (int i = 0; i < panel_boxes(p); i++) {
         box_rect(p, i, r);
@@ -581,6 +648,7 @@ static void draw_panel(VkCommandBuffer cb, int p) {
         // the cell's edge, the panels one surface with no line of background between them)
         float gap = borders() ? s : 0.0f;
         x0 = ox + r[0] * s, y0 = oy + r[1] * s, x1 = ox + r[2] * s - gap, y1 = oy + r[3] * s - gap;
+        if (bg_live) continue;
         fill(cb, x0, y0, x1, y1, k->dark ? art_frame : pad_frame);
         fill(cb, x0 + b, y0 + b, x1 - b, y1 - b, k->dark ? art_fill : pad_fill);
     }
@@ -604,7 +672,7 @@ static void draw_panel(VkCommandBuffer cb, int p) {
 static void draw_panels(VkCommandBuffer cb) {
     update_palette();
     // (the whole panel, not only the 3DS picture: a bottom screen that isn't 4:3 had black bars round it)
-    fill_alpha(cb, 0, 0, (float)img_w, (float)img_h, background(), background_alpha());
+    if (!bg_live) fill_alpha(cb, 0, 0, (float)img_w, (float)img_h, background(), background_alpha());
     for (int p = 0; p < nplaced; p++) draw_panel(cb, p);
 }
 
@@ -784,7 +852,7 @@ static void art_layout(const BottomDraw *d, int sub, float r[4], Source *src) {
 // bar down by GAUGE_GAP, the sharpness gauge by twice that, a piece that spans both bars (their bracket) stretched down
 // to reach both. By each piece's outline on the canvas (measured 2026-12-18: the health bar and its trim y 15..24, the
 // stamina bar 29..33, the sharpness gauge 40..58, all right of the clock, which ends at about x 100).
-#define GAUGE_GAP 10.0f  // (5 left the bars touching on the bottom screen)
+#define GAUGE_GAP 7.0f  // (5 left the bars touching on the bottom screen; 10 with BAR_TALL 1.7)
 static void status_spacing(const BottomDraw *d, float k, float *vy, float *ky) {
     const float *o = d->outline;
     if (o[2] <= o[0] || o[0] < 75.0f) return;  // (outline unknown, or the clock's (its pieces start at 10..56; the
@@ -823,7 +891,7 @@ static void status_layout(const BottomDraw *d, int p, float s, float ox, float o
     float W = X1 - X0, H = Y1 - Y0, padx = 0.03f * W, pady = 0.08f * H;
     // (the bars: x 100..1090, y 10..42 and the stamina bar's GAUGE_GAP; BAR_TALL times as tall as wide scale: at the
     // width's scale alone they were thin lines, hard to read)
-    #define BAR_TALL 1.55f  // (1.8 with FILL_THICK 2.5 looked too thick, 1.0 (the main screen's) too thin, 1.4 good but a touch thin)
+    #define BAR_TALL 1.85f  // (1.8 with FILL_THICK 2.5 looked too thick, 1.0 (the main screen's) too thin, 1.4 good but a touch thin, 1.55 a smidge thin, 1.7 still: with GAUGE_GAP 7 the pair as tall as at 1.7 with 10)
     // (from the mirrored end piece's left edge (x 78: bottom_mirror_cap) to a maxed bar's end (1086), lined up with the
     // clock's left edge under them and as far from the panel's right edge)
     float bl = X0 + padx;
@@ -971,6 +1039,113 @@ static void log_extents(const BottomDraw *d, int n) {
     }
 }
 
+// ---- the panels' background on the GPU (bottom_hud_set_background): with a wallpaper or MHXX's borders the panel thread
+// laid them over every picture, pixel by pixel (5 ms a picture on the Thor, a third of a core at 60). Made once on the
+// panel thread when they change, here they're blits: under before a panel's pieces, over after the pass.
+typedef struct { uint32_t *under, *over, w, h, gen; int32_t (*rects)[4]; int nrects; } BgPack;
+static _Atomic(BgPack *) bg_new;
+static _Atomic uint32_t bg_count;
+static TexBackend bg_under, bg_over;
+static int32_t (*bg_rects)[4];
+static int bg_nrects;
+
+uint32_t bottom_hud_set_background(uint32_t *under, uint32_t *over, int32_t (*rects)[4], int nrects, uint32_t w, uint32_t h) {
+    BgPack *p = malloc(sizeof *p);
+    if (!p) { free(under), free(over), free(rects); return 0; }
+    uint32_t gen = under ? atomic_fetch_add(&bg_count, 1) + 1 : 0;
+    *p = (BgPack){under, over, w, h, gen, rects, nrects};
+    BgPack *old = atomic_exchange(&bg_new, p);
+    if (old) free(old->under), free(old->over), free(old->rects), free(old);
+    return gen;
+}
+uint32_t bottom_hud_taken_bg(void) { return atomic_load(&taken_bg); }
+
+static bool blit_dst_ok(void) {
+    static VkFormat checked;
+    static bool ok;
+    if (checked != att[0].format) {
+        VkFormatProperties fp;
+        vkGetPhysicalDeviceFormatProperties(g_vk.phys, att[0].format, &fp);
+        ok = fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        checked = att[0].format;
+        if (!ok) LOG("[bottom-hud] the HUD's format %d takes no blits: the background stays on the panel thread\n", checked);
+    }
+    return ok;
+}
+
+// A background the panel thread made since the last pass, uploaded (outside the render pass). True: a new one (the
+// picture drawn again on it).
+static bool bg_update(VkCommandBuffer cb) {
+    BgPack *p = atomic_exchange(&bg_new, NULL);
+    if (!p) {
+        if (bg_live && (bg_under.width != img_w || bg_under.height != img_h)) bg_live = false, bg_gen = 0;
+        return false;
+    }
+    bool was = bg_live;
+    bg_live = false, bg_gen = 0;
+    if (p->under && p->w == img_w && p->h == img_h && blit_dst_ok()) {
+        if (bg_under.width != img_w || bg_under.height != img_h || !bg_under.image) {
+            if (bg_under.image) vk_defer_image(bg_under.image, bg_under.mem), vk_defer_image(bg_over.image, bg_over.mem);
+            memset(&bg_under, 0, sizeof bg_under), memset(&bg_over, 0, sizeof bg_over);
+            VkImageUsageFlags u = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            if (!make_image(&bg_under, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, u) ||
+                !make_image(&bg_over, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, u)) {
+                LOG("[bottom-hud] no memory for the GPU background\n");
+                if (bg_under.image) vk_defer_image(bg_under.image, bg_under.mem);
+                if (bg_over.image) vk_defer_image(bg_over.image, bg_over.mem);
+                memset(&bg_under, 0, sizeof bg_under), memset(&bg_over, 0, sizeof bg_over);
+            }
+        }
+        if (bg_under.image) {
+            uint64_t size = (uint64_t)img_w * img_h * 4;
+            VkBufferImageCopy rg = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {img_w, img_h, 1}};
+            vk_full_barrier(cb);
+            VkSpan s = vk_transient_copy(p->under, size, 16);
+            rg.bufferOffset = s.off;
+            vkCmdCopyBufferToImage(cb, s.buf, bg_under.image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+            s = vk_transient_copy(p->over, size, 16);
+            rg.bufferOffset = s.off;
+            vkCmdCopyBufferToImage(cb, s.buf, bg_over.image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+            vk_full_barrier(cb);
+            free(bg_rects);
+            bg_rects = p->rects, p->rects = NULL, bg_nrects = p->nrects;
+            bg_live = true, bg_gen = p->gen;
+            if (!was) LOG("[bottom-hud] the panels' background on the GPU (%d over-rectangles)\n", bg_nrects);
+        }
+    }
+    if (was && !bg_live) LOG("[bottom-hud] the panels' background back on the panel thread\n");
+    free(p->under), free(p->over), free(p->rects), free(p);
+    return true;
+}
+
+// src's rectangles (x0, y0, x1, y1) blitted 1:1 into the HUD image (any format: a blit converts).
+static void bg_blit(VkCommandBuffer cb, VkImage src, const int32_t (*r)[4], int n) {
+    enum { BATCH = 256 };
+    VkImageBlit bl[BATCH];
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        int32_t x0 = r[i][0] < 0 ? 0 : r[i][0], y0 = r[i][1] < 0 ? 0 : r[i][1];
+        int32_t x1 = r[i][2] > (int32_t)img_w ? (int32_t)img_w : r[i][2], y1 = r[i][3] > (int32_t)img_h ? (int32_t)img_h : r[i][3];
+        if (x1 <= x0 || y1 <= y0) continue;
+        bl[k++] = (VkImageBlit){.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{x0, y0, 0}, {x1, y1, 1}},
+                                .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{x0, y0, 0}, {x1, y1, 1}}};
+        if (k == BATCH || i == n - 1) {
+            vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, att[0].b.image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)k, bl, VK_FILTER_NEAREST);
+            k = 0;
+        }
+    }
+    if (k) vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, att[0].b.image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)k, bl, VK_FILTER_NEAREST);
+}
+
+// A placed panel's cells in pixels, as draw_panel's first fill rounds them.
+static void cells_px(int p, int32_t r[4]) {
+    float s, ox, oy;
+    screen_fit(img_w, img_h, &s, &ox, &oy);
+    const Kind *k = &kinds[placed[p].kind];
+    r[0] = (int32_t)lroundf(ox + cell_x[placed[p].col] * s), r[1] = (int32_t)lroundf(oy + cell_y[placed[p].row] * s);
+    r[2] = (int32_t)lroundf(ox + cell_x[placed[p].col + k->cols] * s), r[3] = (int32_t)lroundf(oy + cell_y[placed[p].row + k->rows] * s);
+}
+
 bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color, uint32_t ncolor, VkFormat depth,
                       uint32_t samples, uint64_t seq) {
     int n = ndraws;
@@ -1011,6 +1186,8 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
     }
     if (!ensure_images(color, ncolor, depth) || !ensure_slots()) return false;
     vk_full_barrier(cb);
+    if (bg_update(cb)) need_full = true;
+    if (!custom_layout && bg_live) bg_live = false, bg_gen = 0;  // (a stock layout: its own rectangles, as upstream)
     static int last_bg = -1;
     if (panels_new || last_bg != (int)g_config.bottom_background || update_palette()) need_full = true;
     panels_new = false, last_bg = (int)g_config.bottom_background;
@@ -1024,14 +1201,7 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
         vkCmdClearColorImage(cb, att[0].b.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &rg);
         vk_full_barrier(cb);
     }
-    VkImageView views[9];
-    for (uint32_t i = 0; i < natt; i++) views[i] = att[i].view;
-    VkRenderPassBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = rp,
-                                .framebuffer = vk_framebuffer(rp, views, natt, img_w, img_h),
-                                .renderArea = {{0, 0}, {img_w, img_h}}};
-    vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
-    if (full) draw_panels(cb);
-    bool held[MAX_PLACED] = {false};
+    bool held[MAX_PLACED] = {false}, redraw[MAX_PLACED] = {false};
     {  // (the panels this pass draws, each once a frame: emptied before its pieces; the rest keep what they showed)
         int cnt[MAX_PLACED] = {0};
         for (int i = 0; i < n; i++)
@@ -1060,10 +1230,28 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
         }
         for (int p = 0; p < nplaced && p < MAX_PLACED && custom_layout; p++)
             if (((cnt[p] && !held[p]) || (first && placed[p].kind == K_DPAD)) && panel_frame[p] != g_present_count) {
-                draw_panel(cb, p);
+                redraw[p] = true;
                 panel_frame[p] = g_present_count;
             }
     }
+    if (bg_live) {  // (the GPU background under what this pass redraws: the whole picture, or each panel emptied)
+        int32_t r[MAX_PLACED + 1][4];
+        int nr = 0;
+        if (full) r[nr][0] = r[nr][1] = 0, r[nr][2] = (int32_t)img_w, r[nr][3] = (int32_t)img_h, nr++;
+        else
+            for (int p = 0; p < nplaced && p < MAX_PLACED; p++)
+                if (redraw[p] && shown(p, img_w, img_h)) cells_px(p, r[nr++]);
+        if (nr) bg_blit(cb, bg_under.image, (const int32_t (*)[4])r, nr), vk_full_barrier(cb);
+    }
+    VkImageView views[9];
+    for (uint32_t i = 0; i < natt; i++) views[i] = att[i].view;
+    VkRenderPassBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = rp,
+                                .framebuffer = vk_framebuffer(rp, views, natt, img_w, img_h),
+                                .renderArea = {{0, 0}, {img_w, img_h}}};
+    vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
+    if (full) draw_panels(cb);
+    for (int p = 0; p < nplaced && p < MAX_PLACED; p++)
+        if (redraw[p]) draw_panel(cb, p);
     if (g_hudtrace_active)  // (debug, control file "hudtrace": the panel pieces of this pass and the game's scissor of each)
         for (int i = 0; i < n; i++)
             LOG("[bottom-hud] piece %d (panel %d part %d) count %u outline %.0f,%.0f..%.0f,%.0f clip %.0f,%.0f..%.0f,%.0f\n", i,
@@ -1098,11 +1286,24 @@ bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color
         if (draws[i].group / 3 >= MAX_PLACED || !held[draws[i].group / 3]) replay(cb, &draws[i]);
     vkCmdEndRenderPass(cb);
     vk_full_barrier(cb);
-    copy_out(cb, seq);
+    if (bg_live && bg_nrects) bg_blit(cb, bg_over.image, (const int32_t (*)[4])bg_rects, bg_nrects), vk_full_barrier(cb);
+    // ([Dual Screen] BottomFrameRate 30: the copy for the panel every other frame only, the panel taking half as many.
+    // The image keeps its picture between frames, so the next copy has all of it)
+    if (!g_config.bottom_half_rate || !(g_present_count & 1)) copy_out(cb, seq);
     return true;
 }
 
 // ---- panel side
+bool bottom_hud_ready(uint64_t seq) {
+    if (!slot[SLOTS - 1].px) return false;
+    uint64_t done = vk_completed_seq();
+    for (int i = 0; i < SLOTS; i++) {
+        uint64_t s = atomic_load(&slot[i].seq);
+        if (s != PENDING && s <= done && s > seq) return true;
+    }
+    return false;
+}
+
 bool bottom_hud_take(void (*copy)(const uint32_t *rgba, uint32_t w, uint32_t h, void *ctx), void *ctx, uint64_t *seq) {
     if (!slot[SLOTS - 1].px) return false;
     // (the timeline's value, or on Vulkan 1.1 devices the per-submission fences' count: exec.c, under its own lock)
@@ -1118,6 +1319,7 @@ bool bottom_hud_take(void (*copy)(const uint32_t *rgba, uint32_t w, uint32_t h, 
         atomic_store(&reading, -1);
         return false;
     }
+    atomic_store(&taken_bg, slot[best].bg);
     vmaInvalidateAllocation(g_vk.vma, slot[best].mem, 0, VK_WHOLE_SIZE);
     copy(slot[best].px, slot[best].w, slot[best].h, ctx);  // (its own size: the panel may have asked for another since)
     atomic_store(&reading, -1);
