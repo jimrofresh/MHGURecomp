@@ -345,7 +345,12 @@ static void control_poll(void) {
             char cmd[32] = "", arg[256] = "", arg2[200] = "";
             if (sscanf(line, "%31s %255s %199s", cmd, arg, arg2) < 1) continue;
             if (!strcmp(cmd, "msaa")) { void vk_set_msaa(uint32_t); vk_set_msaa((uint32_t)atoi(arg)); continue; }
-            if (!strcmp(cmd, "gpuprof")) { extern volatile int g_gpuprof_request; g_gpuprof_request = 1; continue; }
+            if (!strcmp(cmd, "gpuprof")) {  // gpuprof [draws]: (draws) also each draw's time from the FXAA pass on
+                extern volatile int g_gpuprof_request, g_gpuprof_draws;
+                g_gpuprof_draws = !strcmp(arg, "draws");
+                g_gpuprof_request = 1;
+                continue;
+            }
             if (!strcmp(cmd, "hudtrace")) { g_hudtrace_request = 1; continue; }
             if (!strcmp(cmd, "pieces")) { void menulearn_request_log(void); menulearn_request_log(); continue; }
 #ifdef MHGU_DUAL_SCREEN

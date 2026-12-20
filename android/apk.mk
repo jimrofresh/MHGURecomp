@@ -42,6 +42,8 @@ RELEASE_SIGN = --ks "$(call win_path,$(RELEASE_KEY))" --ks-pass "file:$(call win
                --v4-signing-enabled false
 DIST_APK     = $(DIST)/Android-MHGURecomp.$(VERSION).apk
 
+# PROFILEABLE=1: the app profileable from adb (simpleperf, Perfetto) without being debuggable: measuring a test build
+# on a device
 # $(call pack_apk,<apk>,<ABIs>,<apksigner's key options>)
 define pack_apk
 @mkdir -p $(B)/lib/$(ABI) $(APK_O) $(dir $(1))
@@ -49,7 +51,7 @@ cp $(SDL_DEPS) $(B)/lib/$(ABI)/
 rm -rf $(APK_O)/assets && mkdir -p $(APK_O)/assets/bonus $(APK_O)/assets/hooks && cp extras/pipelines.list $(addprefix extras/,$(CJK_FONTS)) \
     $(APK_O)/assets/ && for f in $(B)/hooks/*.so; do [ ! -e "$$f" ] || cp "$$f" $(APK_O)/assets/hooks/ || exit 1; done && cp -r $(B)/licenses $(APK_O)/assets/ $(if $(BONUS),&& cp "$(BONUS)" $(APK_O)/assets/bonus/system)
 "$(BUILD_TOOLS)/aapt2" compile --dir android/res -o $(APK_O)/res.zip
-@mkdir -p $(APK_O) && sed 's/__APP_ID__/$(APP_ID)/g' android/AndroidManifest.xml > $(APK_O)/AndroidManifest.xml
+@mkdir -p $(APK_O) && sed -e 's/__APP_ID__/$(APP_ID)/g' $(if $(PROFILEABLE),-e 's|android:hardwareAccelerated="true">|&<profileable android:shell="true" />|') android/AndroidManifest.xml > $(APK_O)/AndroidManifest.xml
 "$(BUILD_TOOLS)/aapt2" link -o $(APK_O)/base.apk --manifest $(APK_O)/AndroidManifest.xml -I "$(call win_path,$(ANDROID_JAR))" \
     -A $(APK_O)/assets $(APK_O)/res.zip --min-sdk-version $(API) --target-sdk-version $(TARGET_API) \
     --version-code $(APK_VERSION_CODE) --version-name $(VERSION)

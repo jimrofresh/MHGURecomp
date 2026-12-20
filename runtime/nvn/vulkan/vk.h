@@ -98,6 +98,8 @@ uint64_t vk_completed_seq(void);
 void vk_wait_seq(uint64_t seq);
 void vk_full_barrier(VkCommandBuffer cb);
 void vk_end_pass(void);
+bool vk_pass_open(void);   // (exec.c) a render pass is being recorded
+void vk_unlist_run(void);  // (textures.c) remake the render targets asked for outside their format lists (fmt_unlist)
 
 // ---- step markers: which step the GPU was in when the device was lost (gpusteps.c; on in compatibility mode)
 extern bool g_vk_steps;
@@ -166,6 +168,9 @@ typedef struct TexBackend {
     bool ms_valid;          // ms holds this image's contents (its last write was a pass through ms)
     bool ms_dirty;          // ms is newer than this image: resolved when this one is next read (exec.c vk_ms_resolve)
     VkFormat ms_fmt;        // the format ms is rendered as
+    bool fmt_listed;        // made with a format list: viewed only as format or fmt_alt (textures.c create_image)
+    bool fmt_unlisted;      // viewed as another format once: made without one from then on (fmt_unlist)
+    VkFormat fmt_alt;
     uint8_t wide;           // WIDE_*: RGBA16 UNORM (SmoothGradients) or RGBA16F (native HDR, hdr.c) standing in for the
                             // game's RGBA8 render target (textures.c vk_rt_widen)
     uint64_t ms_models;     // (colour) the frame 3D models (depth-writing draws) were last drawn into this image, once

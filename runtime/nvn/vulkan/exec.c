@@ -1364,9 +1364,10 @@ static void dump_pass(void) {
 // present is the one that says whether the CPU keeps the GPU fed.
 #define GP_MAX 512
 volatile int g_gpuprof_request;
+volatile int g_gpuprof_draws;  // (debug) MHGU_CONTROL "gpuprof draws": also a mark after each draw from the FXAA pass on
 static int gp_active, gp_n, gp_pass, gp_frames, gp_ncpu;
 static VkQueryPool gp_pool;
-static char gp_label[GP_MAX][64];
+static char gp_label[GP_MAX][96];
 static uint8_t gp_kind[GP_MAX];  // 0 a pass mark, 1 a submission begins (top of pipe), 2 / 3 it ends (3: the present's)
 static uint64_t gp_cpu[16], gp_wait0;  // CPU: when each submission went to the queue; stat_wait_ns at the start
 static bool gp_cpu_present[16];
@@ -1433,9 +1434,11 @@ static void gp_log(const uint64_t *t) {
         all_idle, frame, gp_ncpu ? cpu : "-", (stat_wait_ns - gp_wait0) / 1e6);
 }
 
+void vk_gpuprof_note(const char *label) { gp_mark(label); }  // (device.c: the end of a step of its own)
 void vk_gpuprof_frame(void) {  // (device.c, after each presented frame's submission)
     if (gp_active && ++gp_frames == 2) {
         gp_active = 0;
+        g_gpuprof_draws = 0;
         uint64_t t[GP_MAX];
         if (gp_n > 1 && vkGetQueryPoolResults(g_vk.dev, gp_pool, 0, (uint32_t)gp_n, sizeof t, t, 8,
                                               VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
@@ -1481,6 +1484,8 @@ static void models_run_track(bool depth) {
 }
 static bool models_2d_in_samples(void) { return mr_frame == g_present_count && mr_runs && mr_runs_last > 1; }
 
+bool vk_pass_open(void) { return in_pass; }
+
 void vk_end_pass(void) {
     if (!in_pass) return;
     ui_group_end();
@@ -1489,15 +1494,20 @@ void vk_end_pass(void) {
     in_pass = false;
 #ifdef MHGU_DUAL_SCREEN
     if (!g_bottom_hud_on) bottom_hud_discard();  // (turned off during the pass: its draws are never replayed later)
-    else if (bottom_hud_flush(vk_cmd(), pass_rp, pass_color, pass_ncolor, pass_depth, pass_samples, submit_seq + 1))
-        ss_forget();  // (the bottom pass bound pipelines and buffers of its own)
 #endif
     if (gp_active) {
-        char l[64];
+        char l[96];
         snprintf(l, sizeof l, "pass %d %ux%u%s, %llu draws%s", gp_pass++, pass_w, pass_h, pass_msaa ? " MSAA" : "",
                  (unsigned long long)(stat_draws - pass_draws_at), gp_pass_note);
         gp_mark(l);
     }
+#ifdef MHGU_DUAL_SCREEN
+    // (after the pass's own mark: the profile shows the bottom screen's replay of it as a step of its own)
+    if (g_bottom_hud_on && bottom_hud_flush(vk_cmd(), pass_rp, pass_color, pass_ncolor, pass_depth, pass_samples, submit_seq + 1)) {
+        ss_forget();  // (the bottom pass bound pipelines and buffers of its own)
+        gp_mark("bottom screen: the HUD's pieces replayed");
+    }
+#endif
     if (pass_msaa)
         for (uint32_t k = 0; k < pass_natt; k++)
             if (pass_ds_written || !(pass_att[k]->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)))
@@ -1873,6 +1883,7 @@ static void ms_resolve_sampled(int stage, ShaderInfo *si) {
 static void begin_pass(void) {
     if (in_pass && !st.rt_dirty) return;
     vk_end_pass();
+    vk_unlist_run();  // (render targets a draw asked for in another format, outside their format lists)
     st.rt_dirty = false;
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);  // passes, copies and dispatches see each other's results
@@ -4969,6 +4980,12 @@ static void draw(CmdRec *r, bool indexed) {
     else vkCmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
     if (k.depth_write) grass_shadow_drawn(r, indexed, prog_fs_hash(pr));  // (tall grass: its main pass, grass_depth_laid)
     stat_draws++;
+    if (gp_active && g_gpuprof_draws && aa_pass_frame == g_present_count) {  // (debug: what each HUD draw costs)
+        char l[96];
+        snprintf(l, sizeof l, "    draw fs %08llx, %u x%u, scissor %dx%d%s", (unsigned long long)prog_fs_hash(pr), use_index ? icount : count, inst,
+                 st.scissor[0][2], st.scissor[0][3], k.stencil_test ? ", stencil" : "");
+        gp_mark(l);
+    }
     if (g_fsr_objvel && pr->fsrcap && (k.depth_write || (k.depth_test && pr->vi->cbuf_dynamic)) && inst == 1 && pass_samples == 1) {
         // FSR object motion: the same draw again through the capture variant of its vertex shader (rasterizer
         // discard), which stores each vertex's clip position for the velocity pass (fsr.c)

@@ -11,6 +11,8 @@
 #include "../astc.h"
 #include "../bcn.h"
 
+static VkFormat srgb_counterpart(VkFormat f);
+
 // ================================================================== formats
 typedef struct { VkFormat vf; uint8_t expand_rgb, alpha_one; } VkFmt;
 
@@ -337,8 +339,20 @@ static void create_image(NvnTexture *t, TexBackend *b) {
                             .samples = (VkSampleCountFlagBits)samples, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    // (a colour image that can be a render target: the formats it is viewed as named up front, its own and its
+    // sRGB / UNORM counterpart. MUTABLE_FORMAT without such a list keeps Qualcomm's driver from compressing it (UBWC),
+    // and every full-screen pass then moves the whole uncompressed picture: on the AYN Thor (Adreno 740), 1080p, a
+    // full-screen draw 0.45 ms instead of 0.30, the frame ~1.3 ms of GPU time more (2026-12-19). The game's views of
+    // render targets keep to these; another one remakes the image without the list first: vk_view, fmt_unlist)
+    VkFormat list[2] = {vf, srgb_counterpart(vf)};
+    VkImageFormatListCreateInfo fl = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+                                      .viewFormatCount = list[1] ? 2u : 1u, .pViewFormats = list};
+    b->fmt_listed = !depthfmt && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && !b->fmt_unlisted;
+    b->fmt_alt = b->fmt_listed && list[1] ? list[1] : vf;
+    if (b->fmt_listed) ci.pNext = &fl;
     VkResult r = vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL);
     if (r != VK_SUCCESS) {
+        ci.pNext = NULL, b->fmt_listed = false;
         LOG("[vk] image creation failed (%d): nvn fmt %#x %ux%ux%u target %u\n", r, t->format, t->width, t->height, t->depth, t->target);
         ci.format = vf = VK_FORMAT_R8G8B8A8_UNORM;
         ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -752,6 +766,18 @@ static void views_forget(TexBackend *b) {
         if (view_tab[i].b == b) { vk_defer_view(view_tab[i].view); view_tab[i].b = NULL; view_tab[i].view = VK_NULL_HANDLE; }
 }
 
+// The sRGB / UNORM counterpart of a format (create_image's format lists, raw views), UNDEFINED none.
+static VkFormat srgb_counterpart(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8G8B8A8_UNORM: return VK_FORMAT_R8G8B8A8_SRGB;
+    case VK_FORMAT_R8G8B8A8_SRGB: return VK_FORMAT_R8G8B8A8_UNORM;
+    case VK_FORMAT_B8G8R8A8_UNORM: return VK_FORMAT_B8G8R8A8_SRGB;
+    case VK_FORMAT_B8G8R8A8_SRGB: return VK_FORMAT_B8G8R8A8_UNORM;
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32: return VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+    case VK_FORMAT_A8B8G8R8_SRGB_PACK32: return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+    default: return VK_FORMAT_UNDEFINED;
+    }
+}
 VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uint32_t lv0, uint32_t nlv, uint32_t ly0,
                           uint32_t nly, VkComponentMapping sw, VkImageAspectFlags aspect) {
     uint64_t k1 = (uint64_t)type | (uint64_t)fmt << 8 | (uint64_t)lv0 << 40 | (uint64_t)nlv << 48 | (uint64_t)aspect << 56;
@@ -792,6 +818,53 @@ static VkImageViewType view_type_for(int textype) {
 static const VkComponentMapping IDENTITY = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
                                             VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
 
+// A render target made with a format list (create_image) asked to be viewed as a format outside it: made again
+// without the list, its contents copied over (an image is never viewed outside its list). Asked inside a render pass
+// (a draw sampling it), where nothing can be copied: from the next pass on (vk_unlist_run, begin_pass), and until
+// then its views are of its own format. Not seen with MHGU's render targets so far (2026-12-19).
+static void fmt_unlist(NvnTexture *t, TexBackend *b, VkFormat want);
+static struct { NvnTexture *t; VkFormat want; } unlist_q[16];
+static int unlist_n;
+void vk_unlist_run(void) {
+    for (int i = 0; i < unlist_n; i++) {
+        TexBackend *b = unlist_q[i].t->backend;
+        if (b && b->fmt_listed) fmt_unlist(unlist_q[i].t, b, unlist_q[i].want);
+    }
+    unlist_n = 0;
+}
+static bool unlist_or_queue(NvnTexture *t, TexBackend *b, VkFormat want) {  // true: viewed as want now
+    if (!vk_pass_open()) { fmt_unlist(t, b, want); return true; }
+    bool queued = false;
+    for (int i = 0; i < unlist_n; i++) queued |= unlist_q[i].t == t;
+    if (!queued && unlist_n < 16) unlist_q[unlist_n].t = t, unlist_q[unlist_n++].want = want;
+    return false;
+}
+static void fmt_unlist(NvnTexture *t, TexBackend *b, VkFormat want) {
+    if (b->pending_rgba) upload_pending(b);
+    vk_ms_resolve(b);
+    if (b->ms) { destroy_image(b->ms); free(b->ms); b->ms = NULL; }
+    b->ms_valid = b->ms_dirty = false;
+    views_forget(b);
+    TexBackend old = *b;
+    b->fmt_unlisted = true;
+    create_image(t, b);
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    VkImageCopy r[16];
+    uint32_t n = b->levels < 16 ? b->levels : 16;
+    for (uint32_t lv = 0; lv < n; lv++)
+        r[lv] = (VkImageCopy){.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 0, b->layers},
+                              .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 0, b->layers},
+                              .extent = {level_w(b, lv), level_h(b, lv), b->depth > 1 ? b->depth >> lv ? b->depth >> lv : 1 : 1}};
+    vkCmdCopyImage(cb, old.image, VK_IMAGE_LAYOUT_GENERAL, b->image, VK_IMAGE_LAYOUT_GENERAL, n, r);
+    vk_full_barrier(cb);
+    defer((Dead){.img = old.image, .mem = old.mem});
+    static int nlog;
+    if (nlog++ < 20)
+        LOG("[vk] render target %ux%u, format %d, viewed as format %d: made again without its format list\n", b->width,
+            b->height, b->format, want);
+}
+
 // render: attachment view (one level, one layer). Otherwise a sampled view of type want_textype (TEXTYPE_*),
 // with the NVN component swizzle, converting between compatible types.
 VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool render, int want_textype) {
@@ -801,6 +874,7 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
     if (v && (v->setmask & 4) && !(b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
         VkFormat vf = fmt_of(v->format).vf;
         if (vk_format(t->format) == b->format) fmt = vf;  // (fallback images keep their own format)
+        if (b->fmt_listed && fmt != b->format && fmt != b->fmt_alt && !unlist_or_queue(t, b, fmt)) fmt = b->format;
         else if (b->wide && vf != VK_FORMAT_R8G8B8A8_UNORM) {
             static int nlog;
             if (nlog++ < 10) LOG("[vk] wide render target %ux%u read as nvn fmt %#x: as RGBA16 instead\n", b->width, b->height, v->format);

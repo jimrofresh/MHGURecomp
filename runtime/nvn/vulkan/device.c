@@ -1145,7 +1145,12 @@ static bool frame_end(const char *shot_path, bool shot_notify) {
     if (!done_sem[img]) done_sem[img] = binary_semaphore();
     uint64_t seq = vk_pending_seq();
 #if defined(MHGU_DUAL_SCREEN) && defined(__ANDROID__)
-    bottom_present_record(cb);  // (the bottom screen's picture into its own swapchain, in the same submission)
+    {
+        void vk_gpuprof_note(const char *label);
+        vk_gpuprof_note("(present: main picture, overlay)");
+        bottom_present_record(cb);  // (the bottom screen's picture into its own swapchain, in the same submission)
+        vk_gpuprof_note("bottom screen: its picture to its window");
+    }
 #endif
     step_begin(STEP_SUBMIT);
     vk_submit_extra(cur_frame.acquired, done_sem[img]);
