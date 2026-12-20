@@ -14,6 +14,7 @@
 // comments) picks and orders them instead; a folder whose name starts with '_' is skipped. A list the Mods tab of the
 // settings menu wrote also loads a folder it doesn't mention (a mod added since), after the listed ones.
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 struct Module;
@@ -36,6 +37,9 @@ uint32_t forge_alloc_import(const char *name);
 void hpscale_init(void);  // large monster HP by the number of hunters (runtime/hle/hpscale.c)
 bool hpscale_village_from_hub(uint32_t quest);  // a Village quest started from the Hub or the Pub (hpscale.c)
 void villagehub_init(void);  // Village quests at the Hub / Pub counter (runtime/hle/villagehub.c)
+// The Quest Counter's menus are on screen (its UI drew in the last quarter second: rank, star and quest list, accepting);
+// any thread. The bottom screen's quest-select scene (nvn/vulkan/bottom_hud.c).
+bool villagehub_counter_open(void);
 void hubak_init(void);  // [Multiplayer] AutokickCheaters as a row of the game's Create Hub window (runtime/hle/hubak.c)
 void rewardbox_init(void);  // the quest rewards screen: sending the rewards to the item box faster (runtime/hle/rewardbox.c)
 struct Cpu;

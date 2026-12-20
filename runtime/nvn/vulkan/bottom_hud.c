@@ -26,6 +26,7 @@
 #include "../../rt.h"
 #include "../../hle/input.h"
 #include "../../hle/itembar.h"
+#include "../../mods.h"  // (villagehub_counter_open)
 #include "second_display.h"
 
 volatile bool g_bottom_hud_on;
@@ -260,24 +261,56 @@ static bool title_prompt(float z, float x, float y) {
 // 16:10 rules): the title (title_prompt's picture), a loading screen (its scrolling backdrop: layer 110, two of its rows at
 // y 168 / 433 / 570 in one frame), the quest results (the Time Left bar's ends: layer 99 at x 80 or 1180, y 643), a
 // quest (its clock: in_quest), else the village, hall or a menu.
+// The loading backdrop scrolls left, its rows together, in tiles 579 apart (measured: about 1.74 a frame). Where it is,
+// for the bottom's loading picture to scroll with it (bottom_present.c): the leftmost tile of its top row each frame,
+// the moves between frames added up (a tile leaving at the left wraps by 579). On the game's 1280 x 720.
+#define LOADING_TILE 579.0f
+static _Atomic float loading_scroll;
+float bottom_hud_loading_scroll(void) { return atomic_load(&loading_scroll); }
+static void track_loading(float x) {
+    static uint64_t frame, last_frame;
+    static float left, last;
+    if (frame != g_present_count) {
+        if (frame) {  // (the last frame's leftmost tile, now that all of its pieces are in)
+            if (last_frame && frame - last_frame <= 3) {
+                float d = left - last;
+                d -= LOADING_TILE * roundf(d / LOADING_TILE);
+                atomic_store(&loading_scroll, atomic_load(&loading_scroll) - d);
+            }
+            last = left, last_frame = frame;
+        }
+        frame = g_present_count, left = x;
+    } else if (x < left) left = x;
+}
+
 static void note_scene(float z, float x, float y) {
     static unsigned rows;
     static uint64_t rows_frame;
     if (z > 109.5f && z < 110.5f) {
         unsigned row = fabsf(y - 168.0f) < 0.3f ? 1u : fabsf(y - 433.0f) < 0.3f ? 2u : fabsf(y - 570.0f) < 0.3f ? 4u : 0u;
+        if (row == 1) track_loading(x);
         if (rows_frame != g_present_count) rows = 0, rows_frame = g_present_count;
         rows |= row;
-        if (rows & (rows - 1)) atomic_store(&loading_frame, g_present_count);
+        if (rows & (rows - 1)) {
+            uint64_t last = atomic_exchange(&loading_frame, g_present_count);
+            // (the loading scene ends at the first frame without the backdrop: one drawn without it in the middle of a
+            // loading screen would flash the next scene's picture, so such a gap is logged)
+            if (last && last + 1 < g_present_count && g_present_count <= last + 120)
+                LOG("[bottom-hud] the loading backdrop was missing for %llu frames\n", (unsigned long long)(g_present_count - last - 1));
+        }
     }
     if (z > 98.5f && z < 99.5f && fabsf(y - 643.0f) < 0.5f && (fabsf(x - 80.0f) < 0.5f || fabsf(x - 1180.0f) < 0.5f))
         atomic_store(&results_frame, g_present_count);
 }
 static int scene_of(void);
+uint32_t bottom_hud_state_key(void) {
+    return (uint32_t)scene_of() | (uint32_t)bottom_hud_title() << 4 | (uint32_t)bottom_hud_stale() << 5;
+}
 int bottom_hud_scene(void) {
     static int last = -1;
     int sc = scene_of();
     if (sc != last) {
-        static const char *const names[SCENES] = {"title", "loading", "results", "quest", "village"};
+        static const char *const names[SCENES] = {"title", "loading", "results", "quest", "village", "quest select"};
         LOG("[bottom-hud] scene: %s (frame %llu)\n", names[sc], (unsigned long long)g_present_count);
         last = sc;
     }
@@ -288,12 +321,19 @@ static int scene_of(void) {
     #define LATELY(f) ((f) && now <= (f) + 30)  // (half a second: a scene's marks drawn every frame it shows)
     if (title_bg_frame && now <= title_bg_frame + 2) return SCENE_TITLE;  // (gone at once: bottom_hud_title)
     uint64_t lf = atomic_load(&loading_frame);
-    if (lf && now <= lf + 10) return SCENE_LOADING;  // (a sixth of a second: the half second it kept showed late)
+    // (the loading screen while its backdrop was drawn this frame, or the last: the panel thread asks mid-frame. A hold
+    // after it (10 frames, 30 before) kept the bottom screen on the loading picture after the top went to the village:
+    // measured on video, the backdrop's last frame to the bottom's switch took a quarter second)
+    if (lf && now <= lf + 1) return SCENE_LOADING;
     if (LATELY(atomic_load(&results_frame))) return SCENE_RESULTS;
     // (a quest until its clock has been gone as long as the panels keep their picture (bottom_hud_stale): moving between
     // areas the game leaves the clock out for a second or so, and the scene went to the village and back each time)
     if (clock_frame && now <= clock_frame + 300) return SCENE_QUEST;
     #undef LATELY
+    if (villagehub_counter_open()) return SCENE_QUEST_SELECT;  // (the game's own Quest Counter menus, drawn: villagehub.c)
+    // (start-up, until the title's prompt has shown: the warnings and logos have no marks of their own, and the title's
+    // picture is drawn for a moment, then gone for over a second, before the title comes up for good)
+    if (!atomic_load(&title_frame) && !lf && !clock_frame) return SCENE_TITLE;
     return SCENE_VILLAGE;
 }
 

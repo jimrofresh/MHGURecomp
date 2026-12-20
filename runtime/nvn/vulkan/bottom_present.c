@@ -6,6 +6,7 @@
 // MHGU_BOTTOM_GPU_PRESENT=0 (env.txt), or the swapchain can't be made: the panel thread puts the picture on the window
 // as before. (A window takes one kind of producer: once the panel thread has drawn on it, the swapchain can't be made,
 // so while this is wanted the panel thread never draws on it.)
+#include <math.h>
 #include "../../config.h"
 #if defined(MHGU_DUAL_SCREEN) && defined(__ANDROID__)
 #include <android/native_window.h>
@@ -55,6 +56,15 @@ void bottom_present_picture(const uint32_t *px, uint32_t w, uint32_t h) {
     pthread_mutex_unlock(&pic_lock);
 }
 
+static const uint32_t *scroll_pic;  // (the loading picture, whole: its owner keeps it)
+static uint32_t scroll_w, scroll_h;
+static uint64_t scroll_seq;
+void bottom_present_scroll_picture(const uint32_t *px, uint32_t w, uint32_t h) {
+    pthread_mutex_lock(&pic_lock);
+    if (px != scroll_pic || w != scroll_w || h != scroll_h) scroll_pic = px, scroll_w = w, scroll_h = h, scroll_seq++;
+    pthread_mutex_unlock(&pic_lock);
+}
+
 // ---- the renderer's side (its thread, under vk_lock: device.c frame_end)
 static ANativeWindow *bwin;  // (held)
 static VkSurfaceKHR bsurf;
@@ -68,6 +78,9 @@ static int bslot;
 static uint32_t pending = UINT32_MAX;  // (the image recorded this frame, presented by bottom_present_present)
 static bool redo;                      // (out of date: made again at the next frame)
 static TexBackend cpu_img;             // (the panel thread's picture on the GPU)
+static TexBackend scroll_img;          // (the loading picture, whole; scroll_up: which one it holds)
+static uint64_t scroll_up;
+static int32_t scroll_shown = -1;      // (where the scrolled picture was cut, presented)
 static uint64_t cpu_seq, shown_seq;    // (uploaded; presented, 0 the HUD's)
 static bool shown_any;
 
@@ -177,6 +190,41 @@ static void make(ANativeWindow *w) {
            mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "fifo");
 }
 
+static bool image(TexBackend *t, uint32_t w, uint32_t h) {
+    if (t->image && (t->width != w || t->height != h)) vk_defer_image(t->image, t->mem), memset(t, 0, sizeof *t);
+    if (t->image) return true;
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                            .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {w, h, 1}, .mipLevels = 1,
+                            .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (vmaCreateImage(g_vk.vma, &ci, &ai, &t->image, &t->mem, NULL) != VK_SUCCESS) { memset(t, 0, sizeof *t); return false; }
+    t->width = w, t->height = h;
+    vk_image_init_layout(vk_upload_cmd(), t->image, VK_IMAGE_ASPECT_COLOR_BIT);
+    return true;
+}
+
+// The loading picture onto the GPU, once (cb, outside a render pass). False: none, or not the window's height.
+static bool upload_scroll(VkCommandBuffer cb) {
+    pthread_mutex_lock(&pic_lock);
+    bool ok = scroll_pic && scroll_h == bext.height && scroll_w >= bext.width;
+    if (ok && scroll_up != scroll_seq) {
+        ok = image(&scroll_img, scroll_w, scroll_h);
+        if (ok) {
+            VkSpan s = vk_transient_copy(scroll_pic, (uint64_t)scroll_w * scroll_h * 4, 16);
+            VkBufferImageCopy rg = {.bufferOffset = s.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                    .imageExtent = {scroll_w, scroll_h, 1}};
+            vk_full_barrier(cb);
+            vkCmdCopyBufferToImage(cb, s.buf, scroll_img.image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+            vk_full_barrier(cb);
+            scroll_up = scroll_seq;
+        }
+    }
+    pthread_mutex_unlock(&pic_lock);
+    return ok && scroll_img.image;
+}
+
 // The panel thread's newest picture onto the GPU (cb, outside a render pass). False: none yet.
 static bool upload(VkCommandBuffer cb) {
     pthread_mutex_lock(&pic_lock);
@@ -226,6 +274,11 @@ void bottom_present_record(VkCommandBuffer cb) {
         ANativeWindow_release(w);  // (bwin holds it already)
     }
     if (!bsc) return;
+    {  // (the panel thread sleeps until something its picture depends on changes)
+        static uint32_t key_was = UINT32_MAX;
+        uint32_t k = bottom_hud_state_key();
+        if (k != key_was) key_was = k, second_display_kick();
+    }
     // What to show: the HUD image while the game draws the panels, else the panel thread's picture.
     VkImage src;
     uint32_t sw, sh;
@@ -234,6 +287,15 @@ void bottom_present_record(VkCommandBuffer cb) {
     if (bottom_hud_gpu_picture(&src, &sw, &sh, &fresh)) {
         if (!fresh && shown_any && shown_seq == 0) return;  // (no HUD pass this frame: the screen keeps the last)
         key = 0;
+    } else if (bottom_hud_scene() == SCENE_LOADING && upload_scroll(cb)) {
+        // (the loading picture, cut where the top's backdrop has scrolled to: its tiles' move on the top's 720 lines,
+        // at this picture's height)
+        float at = bottom_hud_loading_scroll() * (float)scroll_img.height / 720.0f;
+        int32_t o = (int32_t)fmodf(at, (float)scroll_img.width);
+        if (o < 0) o += (int32_t)scroll_img.width;
+        if (shown_any && shown_seq == UINT64_MAX && o == scroll_shown) return;
+        if (g_config.bottom_half_rate && (g_present_count & 1) && shown_seq == UINT64_MAX) return;
+        src = scroll_img.image, sw = (uint32_t)o, sh = scroll_img.height, key = UINT64_MAX;
     } else {
         if (!upload(cb)) return;
         if (shown_any && shown_seq == cpu_seq) return;  // (the same picture: nothing to present)
@@ -254,12 +316,25 @@ void bottom_present_record(VkCommandBuffer cb) {
                               .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     vk_full_barrier(cb);  // (the HUD image complete)
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
-    VkImageBlit bl = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {(int32_t)sw, (int32_t)sh, 1}},
-                      .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                      .dstOffsets = {{0, 0, 0}, {(int32_t)bext.width, (int32_t)bext.height, 1}}};
-    bool same = sw == bext.width && sh == bext.height;
-    vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, bimg[img], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl,
-                   same ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    if (key == UINT64_MAX) {  // (the scrolled picture, 1:1: from o to its end, then on from its start; blits, which
+                              // convert to the swapchain's format)
+        int32_t o = (int32_t)sw, W = (int32_t)scroll_img.width, bw = (int32_t)bext.width, h = (int32_t)sh;
+        int32_t n1 = W - o < bw ? W - o : bw;
+        VkImageBlit bl[2] = {{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{o, 0, 0}, {o + n1, h, 1}},
+                              .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{0, 0, 0}, {n1, h, 1}}},
+                             {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {bw - n1, h, 1}},
+                              .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{n1, 0, 0}, {bw, h, 1}}}};
+        vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, bimg[img], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, n1 < bw ? 2 : 1, bl,
+                       VK_FILTER_NEAREST);
+        scroll_shown = o;
+    } else {
+        VkImageBlit bl = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {(int32_t)sw, (int32_t)sh, 1}},
+                          .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                          .dstOffsets = {{0, 0, 0}, {(int32_t)bext.width, (int32_t)bext.height, 1}}};
+        bool same = sw == bext.width && sh == bext.height;
+        vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, bimg[img], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl,
+                       same ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    }
     b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, b.dstAccessMask = 0;
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &b);

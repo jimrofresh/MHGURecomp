@@ -17,8 +17,11 @@ int bottom_hud_group(float z, float x, float y);
 // The title screen is showing (its PRESS (A) drawn lately); the panel thread says whether MHXX's prompt art loaded.
 bool bottom_hud_title(void);
 // The scene the game shows now ([Dual Screen] SceneWallpapers: second_display.c).
-enum { SCENE_TITLE, SCENE_LOADING, SCENE_RESULTS, SCENE_QUEST, SCENE_VILLAGE, SCENES };
+enum { SCENE_TITLE, SCENE_LOADING, SCENE_RESULTS, SCENE_QUEST, SCENE_VILLAGE, SCENE_QUEST_SELECT, SCENES };
 int bottom_hud_scene(void);
+// What the panel thread's picture depends on of the game's state (the scene, the title, the panels gone stale): the
+// renderer wakes the panel thread when it changes (bottom_present.c).
+uint32_t bottom_hud_state_key(void);
 void bottom_hud_set_press_art(bool loaded);
 
 // One HUD draw of a group, as exec.c issued it in the game's pass: drawn again into the bottom image when that pass ends.
@@ -98,6 +101,10 @@ bool bottom_hud_gpu_picture(VkImage *img, uint32_t *w, uint32_t *h, bool *fresh)
 bool bottom_present_wanted(void);  // (on, and not given up: the panel thread hands its pictures over, never draws)
 bool bottom_present_active(void);  // (a swapchain is up: the HUD image isn't copied out for the panel thread)
 void bottom_present_picture(const uint32_t *px, uint32_t w, uint32_t h);  // panel thread: its picture (out of a quest)
+// The loading picture at its whole width (h tall, the window's height; kept by the caller): while the scene is loading
+// the renderer shows it scrolled with the top screen's backdrop, at bottom_hud_loading_scroll. NULL: none (shown still).
+void bottom_present_scroll_picture(const uint32_t *px, uint32_t w, uint32_t h);
+float bottom_hud_loading_scroll(void);  // (how far the top screen's loading backdrop has moved left, on the game's 1280 x 720)
 void bottom_present_record(VkCommandBuffer cb);  // device.c frame_end, before its submit
 void bottom_present_present(void);               // after its present
 // Panel thread: is a game picture newer than seq ready for bottom_hud_take?

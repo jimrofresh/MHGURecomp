@@ -39,6 +39,9 @@ void second_display_game_window_using(void *window);
 // The bottom screen's window (held for the caller), NULL none, and which one the renderer's swapchain is on
 // (bottom_present.c): as the game's window above.
 void *second_display_bottom_window(void);
+// Wake the panel thread now (what its picture shows may have changed): while the renderer shows the bottom screen it
+// only wakes for this, a wallpaper's fade, or once a second.
+void second_display_kick(void);
 void second_display_bottom_window_using(void *window);
 #endif
 

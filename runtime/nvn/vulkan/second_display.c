@@ -53,6 +53,28 @@ static uint32_t *load_wallpaper(const char *file, uint32_t w, uint32_t h) {
     return px;
 }
 
+// One BMP of wallpapers/ at height h and its own shape (its width into *w). NULL: no such file.
+static uint32_t *load_wallpaper_tall(const char *file, uint32_t h, uint32_t *w) {
+    char path[320], cwd[256];
+    if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
+    snprintf(path, sizeof path, "%s%swallpapers/%s", cwd, cwd[0] ? "/" : "", file);
+    SDL_Surface *bmp = SDL_LoadBMP(path);
+    SDL_Surface *img = bmp ? SDL_ConvertSurface(bmp, SDL_PIXELFORMAT_RGBA32) : NULL;
+    if (bmp) SDL_DestroySurface(bmp);
+    if (!img) return NULL;
+    *w = (uint32_t)((uint64_t)img->w * h / (uint32_t)img->h);
+    uint32_t *px = *w ? malloc((size_t)*w * h * 4) : NULL;
+    if (px) {
+        float k = (float)h / (float)img->h;
+        for (uint32_t v = 0; v < h; v++) {
+            const uint32_t *row = (const uint32_t *)((const uint8_t *)img->pixels + (size_t)img->pitch * (uint32_t)((float)v / k));
+            for (uint32_t u = 0; u < *w; u++) px[v * *w + u] = row[(uint32_t)((float)u / k)] | 0xff000000u;
+        }
+    }
+    SDL_DestroySurface(img);
+    return px;
+}
+
 static int by_name(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 // The [Dual Screen] Wallpaper, or when it is empty each BMP of wallpapers/ (by name), at most max, into out. Their count:
@@ -126,7 +148,8 @@ static const uint32_t *chosen_wallpaper(uint32_t w, uint32_t h, bool *changed) {
 // whose file isn't there shows the Wallpaper setting's. Each loaded once, at the panel's size.
 static const char *const scene_files[SCENES] = {
     [SCENE_TITLE] = "mhxx_title_bottom.bmp", [SCENE_LOADING] = "mhxx_loading_mural.bmp", [SCENE_RESULTS] = "mhxx_stone_wall.bmp",
-    [SCENE_QUEST] = "mhxx_quest_board.bmp", [SCENE_VILLAGE] = "mhxx_guild_hall.bmp"};
+    [SCENE_QUEST] = "mhxx_quest_board.bmp", [SCENE_VILLAGE] = "mhxx_guild_hall.bmp",
+    [SCENE_QUEST_SELECT] = "mhxx_quest_board.bmp"};
 static const uint32_t *scene_wallpaper(uint32_t w, uint32_t h) {
     static uint32_t *pic[SCENES], pw, ph;
     static bool tried[SCENES];
@@ -136,6 +159,17 @@ static const uint32_t *scene_wallpaper(uint32_t w, uint32_t h) {
     }
     int sc = bottom_hud_scene();
     if (!tried[sc]) tried[sc] = true, pic[sc] = load_wallpaper(scene_files[sc], w, h);
+#ifdef __ANDROID__
+    {  // (the loading picture whole too, for the renderer to scroll with the top screen's: bottom_present.c)
+        static uint32_t *whole, ww, wh;
+        static bool tried_whole;
+        if (wh != h) bottom_present_scroll_picture(NULL, 0, 0), free(whole), whole = NULL, tried_whole = false, wh = h;
+        if (sc == SCENE_LOADING && !tried_whole) {
+            tried_whole = true, whole = load_wallpaper_tall(scene_files[SCENE_LOADING], h, &ww);
+            if (whole && ww > w) bottom_present_scroll_picture(whole, ww, h);
+        }
+    }
+#endif
     return pic[sc];
 }
 
@@ -430,5 +464,10 @@ bool second_display_compose_hud(uint32_t *dst, uint32_t stride, uint32_t w, uint
     return compose(dst, stride, w, h, st, true);
 }
 
-void second_display_apply(void) { config_second_display_request(); }
+void second_display_apply(void) {
+    config_second_display_request();
+#ifdef __ANDROID__
+    second_display_kick();  // (its options: the picture again)
+#endif
+}
 #endif

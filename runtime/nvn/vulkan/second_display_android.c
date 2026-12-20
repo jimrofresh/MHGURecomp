@@ -32,6 +32,7 @@
 #define SD_LOG(...) LOG("[second-display] " __VA_ARGS__)
 
 static pthread_mutex_t win_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool wait_kick(long ms);
 static ANativeWindow *win;  // the bottom screen's surface, NULL none (win_lock)
 static bool win_fresh;      // a new surface: the picture goes on it at once, new or not (win_lock)
 static _Atomic uint32_t surf_w, surf_h;  // the view's size in pixels: touches come in those, and the picture's size
@@ -153,8 +154,16 @@ static void *panel_thread(void *arg) {
                 if (!gpu) SD_LOG("the panel thread puts the picture on the bottom screen\n");
             }
             if (gpu) {
-                if (second_display_compose(frame, pic_w, pic_h, &st) || resized) bottom_present_picture(frame, pic_w, pic_h);
+                // (the renderer shows the quest's pictures itself: here only the background, the title's prompt and
+                // the wallpaper, which change with the game's state (the renderer kicks this thread), a fade, or a
+                // setting. Waking 60 times a second only to find nothing new: once a second, or each frame of a fade)
+                bool drew = second_display_compose(frame, pic_w, pic_h, &st);
+                if (drew || resized) bottom_present_picture(frame, pic_w, pic_h);
                 resized = false;
+                if (!drew) {
+                    wait_kick(1000);
+                    clock_gettime(CLOCK_MONOTONIC, &next);  // (the schedule from now: no burst after the sleep)
+                }
                 continue;
             }
         }
@@ -276,6 +285,7 @@ JNIEXPORT void JNICALL Java_io_github_morerokk_mhgurecomp_DualScreen_nativeSurfa
             if (!thread_started && pthread_create(&thread, NULL, panel_thread, NULL) == 0)
                 pthread_setname_np(thread, "BottomScreen"), pthread_detach(thread), thread_started = true;
             SD_LOG("surface %dx%d\n", w, h);
+            second_display_kick();
         }
     }
     if (win == old && old) ANativeWindow_release(old), old = NULL;  // (the same window: the new hold is enough)
@@ -312,6 +322,29 @@ void *second_display_bottom_window(void) {
     return w;
 }
 void second_display_bottom_window_using(void *window) { atomic_store(&bottom_in_use, window); }
+
+static pthread_mutex_t kick_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t kick_cond = PTHREAD_COND_INITIALIZER;
+static bool kicked;
+void second_display_kick(void) {
+    pthread_mutex_lock(&kick_lock);
+    kicked = true;
+    pthread_cond_signal(&kick_cond);
+    pthread_mutex_unlock(&kick_lock);
+}
+// (panel thread) Until a kick, or ms: false when the time ran out.
+static bool wait_kick(long ms) {
+    struct timespec until;
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    until.tv_sec += ms / 1000, until.tv_nsec += (ms % 1000) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) until.tv_nsec -= 1000000000L, until.tv_sec++;
+    pthread_mutex_lock(&kick_lock);
+    while (!kicked && pthread_cond_timedwait_monotonic_np(&kick_cond, &kick_lock, &until) == 0) {}
+    bool k = kicked;
+    kicked = false;
+    pthread_mutex_unlock(&kick_lock);
+    return k;
+}
 
 // The Presentation's surface while it holds the game (UI thread): a new one, or NULL when it goes. Java has given SDL
 // its size first (or SDL's own back). A surface that goes is used no more once this returns: the renderer moves the

@@ -38,6 +38,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 #include "../config.h"
 #include "../hle.h"
@@ -367,6 +368,12 @@ static void switch_prompt(Cpu *c, bool want) {
     g_prompt_on = have;
 }
 
+// The counter's menus are open while its UI updates (each frame it is up; its draw runs only as it lays a menu out).
+static _Atomic int64_t g_counter_seen;  // (plat_now_ns: the counter UI's last update)
+bool villagehub_counter_open(void) {
+    int64_t t = atomic_load(&g_counter_seen);
+    return t && plat_now_ns() - t < 250000000;
+}
 static void ui_update(Cpu *c) {
     static uint64_t held;
     uint64_t b;
@@ -396,6 +403,7 @@ static void ui_update(Cpu *c) {
     bool want = on && a && hub_area(LD8(a)) && (st == UI_RANK_MENU || st == UI_STAR_MENU);
     if (want) g_prompt_ns = plat_now_ns();
     if (st != 0) switch_prompt(c, want);  // (state 0 lays the menu out again: the prompt stays through a switch)
+    atomic_store(&g_counter_seen, plat_now_ns());
 }
 
 // The hooks are set whatever the setting: each follows [Village Quests] VillageQuestsInHub as it is now (a Save in the
