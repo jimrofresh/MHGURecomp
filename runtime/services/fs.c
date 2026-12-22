@@ -243,14 +243,57 @@ void fs_commit_guard_init(void) {
 }
 typedef struct { DIR *d; char path[1024]; int mode; } HostDir;
 
-static const char *in_path(IpcReq *req, int i) {
-    if (i < req->nx) return gstr((uint32_t)req->x[i].addr);
-    if (i < req->na) return gstr((uint32_t)req->a[i].addr);
-    return "";
+// A guest path, copied out of its descriptor (no further than the descriptor's size), into out. False when it could
+// leave the mount's folder: a ".." component, or a '\' or ':' (a separator, a drive or a stream on Windows). The
+// game's paths are plain (the SDK takes the mount name off), so only a mod's request is ever refused.
+static bool in_path(IpcReq *req, int i, char *out, size_t n) {
+    const IpcBuf *b = i < req->nx ? &req->x[i] : i < req->na ? &req->a[i] : NULL;
+    out[0] = 0;
+    if (!b) return true;
+    size_t max = b->size && b->size < n - 1 ? (size_t)b->size : n - 1;  // (ipc.c: the descriptor lies in the window)
+    const char *g = gstr((uint32_t)b->addr);
+    size_t len = strnlen(g, max);
+    memcpy(out, g, len);
+    out[len] = 0;
+    if (strpbrk(out, "\\:")) return false;
+    for (const char *c = out; (c = strstr(c, "..")); c += 2)
+        if ((c == out || c[-1] == '/') && (c[2] == 0 || c[2] == '/')) return false;
+    return true;
 }
 
-static void host_path(HostFs *fs, const char *p, char *out, size_t n) {
-    snprintf(out, n, "%s%s%s", fs->root, p[0] == '/' ? "" : "/", p);
+// The mount's host path for a guest path that in_path accepted, normalized as the Switch's file system (and Ryujinx's
+// LibHac) does: empty and "." components go, so "./slot", "//slot", "a/./b/" are "slot", "slot", "a/b". One file then
+// has one name, which the save journal needs (it keys its pending changes by the path's text). False for a host path
+// too long for the smallest record that stores it (HostDir, HostFs root), which would cut it short.
+static bool host_path(HostFs *fs, const char *p, char *out, size_t n) {
+    char rel[1024];
+    size_t r = 0;
+    for (const char *part = p; *part;) {
+        size_t len = strcspn(part, "/");
+        if (len && !(len == 1 && part[0] == '.')) {
+            if (r) rel[r++] = '/';
+            if (r + len >= sizeof rel) return false;
+            memcpy(rel + r, part, len);
+            r += len;
+        }
+        part += len;
+        if (*part) part++;
+    }
+    rel[r] = 0;
+    size_t size = strnlen(fs->root, sizeof fs->root) + 1 + r;
+    if (size >= n || size >= sizeof fs->root) return false;
+    snprintf(out, n, "%s/%s", fs->root, rel);
+    return true;
+}
+
+static void long_path(const char *p) {
+    static bool logged;
+    if (!logged) { logged = true; LOG("[fs] path refused (too long): %s (logged once)\n", p); }
+}
+
+static void bad_path(const char *p) {
+    static bool logged;
+    if (!logged) { logged = true; LOG("[fs] path refused (it could leave the mount): %s (logged once)\n", p); }
 }
 
 static uint32_t errno_result(void) {
@@ -643,6 +686,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
     case 0: {  // Read(option, offset, size) -> B
         int64_t off = IN(int64_t, 8), size = IN(int64_t, 16);
         IpcBuf *b = out_buf(req, 0);
+        if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         if ((uint64_t)size > b->size) size = (int64_t)b->size;
         ssize_t n = (ssize_t)plat_pread_guest(f->fd, BUFP(b), (uint64_t)size, off);  // (into guest memory)
         if (n < 0) {
@@ -659,6 +703,13 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
     case 1: {  // Write(option, offset, size) <- A
         int64_t off = IN(int64_t, 8), size = IN(int64_t, 16);
         IpcBuf *a = in_buf(req, 0);
+        // (the size is the request's own: more than the buffer holds would write the memory after it to the file)
+        if (!a || size < 0 || (uint64_t)size > a->size) {
+            static bool logged;
+            if (!logged) { logged = true; LOG("[fs] write to %s of %lld bytes from a %llu-byte buffer refused (logged once)\n", f->path, (long long)size, a ? (unsigned long long)a->size : 0ull); }
+            resp->result = MAKE_RESULT(2, 6001);
+            break;
+        }
         if (!pwrite_full(f->fd, BUFP(a), (size_t)size, off)) {
             LOG("[fs] writing %s: %s\n", f->path, strerror(errno));
             resp->result = errno_result();
@@ -693,6 +744,7 @@ static void directory(Service *s, IpcReq *req, IpcResp *resp) {
     switch (req->cmd) {
     case 0: {  // Read -> B buffer of 0x310-byte entries
         IpcBuf *b = out_buf(req, 0);
+        if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         uint8_t *out = BUFP(b);
         int64_t max = (int64_t)(b->size / 0x310), n = 0;
         struct dirent *e;
@@ -748,8 +800,9 @@ static int rm_rf(const char *p, bool keep_root) {
 
 static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
-    char p[2048], p2[2048];
-    host_path(fs, in_path(req, 0), p, sizeof p);
+    char p[2048], p2[2048], gp[1024];
+    if (!in_path(req, 0, gp, sizeof gp)) { bad_path(gp); resp->result = FS_PATH_NOT_FOUND; return; }
+    if (!host_path(fs, gp, p, sizeof p)) { long_path(gp); resp->result = FS_PATH_NOT_FOUND; return; }
     if (ENV("MHGU_LOG_FILES")) LOG("[fs] IFileSystem cmd %u %s\n", req->cmd, p);
     Pending *q = fs->journal ? pending(fs, p) : NULL;  // (save mounts: changes not committed yet)
     struct stat sb;
@@ -792,7 +845,8 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 3: if (rmdir(p)) resp->result = errno_result(); break;
     case 4: if (rm_rf(p, false)) resp->result = errno_result(); break;
     case 5: case 6:  // RenameFile, RenameDirectory
-        host_path(fs, in_path(req, 1), p2, sizeof p2);
+        if (!in_path(req, 1, gp, sizeof gp)) { bad_path(gp); resp->result = FS_PATH_NOT_FOUND; break; }
+        if (!host_path(fs, gp, p2, sizeof p2)) { long_path(gp); resp->result = FS_PATH_NOT_FOUND; break; }
         if (fs->journal && req->cmd == 5) { resp->result = journal_rename(fs, p, p2); break; }
         if (rename(p, p2)) resp->result = errno_result();
         break;
