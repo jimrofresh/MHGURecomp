@@ -17,16 +17,19 @@ static VkFormat srgb_counterpart(VkFormat f);
 typedef struct { VkFormat vf; uint8_t expand_rgb, alpha_one; } VkFmt;
 
 // DEPTH24_STENCIL8 as itself where the GPU has it for everything the game does with depth (NVIDIA, Intel); AMD has
-// no D24S8 attachments: D32_SFLOAT_S8_UINT there. MHGU_VK_D24=0: always D32S8.
+// no D24S8 attachments: D32_SFLOAT_S8_UINT there. A feature D32S8 lacks too is no reason to prefer it: Qualcomm's
+// driver blits into neither, and gave up D24S8's one packed plane for nothing. MHGU_VK_D24=0: always D32S8.
 static VkFormat depth24_stencil8(void) {
     static VkFormat f;
     if (!f) {
         const char *e = getenv("MHGU_VK_D24");
-        VkFormatProperties p;
+        VkFormatProperties p, p32;
         vkGetPhysicalDeviceFormatProperties(g_vk.phys, VK_FORMAT_D24_UNORM_S8_UINT, &p);
+        vkGetPhysicalDeviceFormatProperties(g_vk.phys, VK_FORMAT_D32_SFLOAT_S8_UINT, &p32);
         VkFormatFeatureFlags want = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
                                     VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT |
                                     VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        if (!(p32.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) want &= ~(VkFormatFeatureFlags)VK_FORMAT_FEATURE_BLIT_DST_BIT;
         bool ok = (p.optimalTilingFeatures & want) == want && !(e && !atoi(e));
         f = ok ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
         LOG("[vk] depth24 stencil8: %s\n", ok ? "D24_UNORM_S8_UINT" : "D32_SFLOAT_S8_UINT");
